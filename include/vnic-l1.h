@@ -23,8 +23,8 @@ extern struct net_device *netdev; // single device
 struct vnic_ring {
 	struct vn_desc *desc; // array of descriptors; each element is a real struct vn_desc value
 	u32 count;
-	u32 next_to_use;
-	u32 next_to_clean;
+	u32 next_to_use; // tx: value to write into TDT. rx: value to write into RDT
+	u32 next_to_clean; // tx: reclaimed by vnic_tx_clean(), trails TDH. rx: delivered by vnic_rx(), trails RDH
 	spinlock_t lock;
 	struct sk_buff **bufs; // array of skb pointers; each element is a struct sk_buff *
 };
@@ -55,6 +55,7 @@ struct vnic_priv {
 	bool doorbell;
 	wait_queue_head_t wq;
 	struct task_struct *engine; // kthread
+	u32 rx_buf_size;
 };
 
 #endif

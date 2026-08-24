@@ -24,11 +24,16 @@ completion-signalling working flow correctly before ever touching real hardware 
 - **`struct vnic_ring`** — a TX or RX descriptor ring: a `kcalloc`'d array of `struct vn_desc`
   (address/length/status, matching a real descriptor's on-the-wire shape) plus a parallel array of
   `struct sk_buff *` for driver-side bookkeeping.
-- **Engine kthread** — sleeps on a wait queue until the doorbell wakes it, then walks the
-  `[TDH, TDT)` half-open range of pending TX descriptors, marks each one done (the `DD` ownership
-  bit), updates the packet/byte counters, and calls `napi_schedule()`.
-- **`vnic_poll` / `vnic_tx_clean`** — the NAPI poll callback drains completed TX descriptors, frees
-  the associated `sk_buff`, and wakes the queue if it had been stopped for backpressure.
+- **Engine kthread** — sleeps on a wait queue until the doorbell (a write to `TDT` or `RDT`) wakes
+  it, then walks the `[TDH, TDT)` half-open range of pending TX descriptors. For each one it copies
+  the frame into the next free RX slot, swaps the Ethernet/IPv4 src+dst addresses (an internal
+  loopback, no real wire), marks both descriptors done (the `DD` ownership bit), updates the
+  packet/byte counters, and calls `napi_schedule()`. If the RX ring is full it stops and leaves the
+  TX descriptor unfinished - backpressure that stalls the queue instead of dropping frames.
+- **`vnic_poll` / `vnic_tx_clean` / `vnic_rx`** — the NAPI poll callback drains completed TX
+  descriptors (freeing the `sk_buff`, waking the queue if it had been stopped for backpressure) and
+  delivers completed RX descriptors up the stack via `napi_gro_receive()`, refilling each slot with
+  a fresh `sk_buff` before handing it back to the engine.
 
 The register map and descriptor layout (`include/vnic_regs.h`) are written the way a real NIC's
 datasheet would define them — offsets, RO/RW/RC access rules, and a compile-time size check on
@@ -41,12 +46,13 @@ the "device" underneath is a kthread instead of silicon.
 |---|---|---|
 | 1 | Netdev registration, fake register file, open/close lifecycle | Done |
 | 2 | TX descriptor ring, `ndo_start_xmit`, engine kthread, NAPI-driven TX reclaim, ring-full backpressure | Done |
-| 3 | RX ring (pre-posted skbs), engine loopback (MAC/IP swap), NAPI-driven RX delivery | Planned |
+| 3 | RX ring (pre-posted skbs), engine loopback (MAC/IP swap), NAPI-driven RX delivery | Done |
 | 4 | Simulated MSI via `ICR`/`ICS`/`IMS`/`IMC` + tasklet, replacing the direct `napi_schedule()` shortcut | Planned |
 
-See [`Phase1_test.md`](Phase1_test.md) and [`Phase2_test.md`](Phase2_test.md) for the test logs and
-bugs caught at each phase (a heap buffer overflow and a soft-lockup infinite loop, both found by
-flood-testing the TX ring past its capacity).
+See [`Phase1_test.md`](Phase1_test.md), [`Phase2_test.md`](Phase2_test.md) and
+[`Phase3_test.md`](Phase3_test.md) for the test logs and bugs caught at each phase (a heap buffer
+overflow and a soft-lockup infinite loop in Phase 2; an RX skb-length bug and an RX-ring
+off-by-one NULL deref in Phase 3, both found by flood-testing past ring capacity).
 
 ## Building and loading
 
@@ -63,7 +69,7 @@ sudo ip addr add 10.0.0.1/24 dev vnic_loop0
 # vnic_loop0's peer is a non-existent address on the same subnet - pre-seed a
 # static neighbour entry so the kernel doesn't wait on unanswered ARP:
 sudo ip neigh replace 10.0.0.2 lladdr 02:00:00:00:00:02 dev vnic_loop0 nud permanent
-ping -c 5 10.0.0.2   # times out until Phase 3 adds RX loopback - TX still exercises the full path
+ping -c 5 10.0.0.2   # replies now that Phase 3 loops TX frames back into RX (0% loss expected)
 ```
 
 ```bash
@@ -82,6 +88,7 @@ include/vnic_regs.h      register offsets, descriptor layout, bit definitions
 driver/Makefile          out-of-tree kbuild Makefile
 Phase1_test.md           Phase 1 test log
 Phase2_test.md           Phase 2 test log
+Phase3_test.md           Phase 3 test log
 ```
 
 ## License

@@ -13,18 +13,6 @@ back." The test focus at this stage:
 - A full ring correctly applies backpressure (`netif_stop_queue`/`netif_wake_queue`) and never overwrites a descriptor that hasn't been processed yet
 - No infinite loop pinning the CPU, no deadlock
 
-## Fix checklist (confirm before testing)
-
-- [x] `vnic_init_module` has `return 0;` after `register_netdev()` succeeds, so it doesn't fall through into the cleanup label chain and free everything it just set up
-- [x] If `register_netdev()` fails, `kthread_stop(priv->engine)` runs before the ring/netdev are freed
-- [x] The `free_netdev:` label uses `free_netdev(netdev)`, not `kfree(netdev)`
-- [x] `vnic_tx_clean` has a `break` when a descriptor isn't marked DD yet, so it doesn't spin the CPU forever
-- [x] The types in `vnic_tx_clean`/`vnic_poll` are `struct vnic_priv *` (not leftover `struct snull_priv`/`struct vnic_ring *`)
-- [x] `vnic_tx_clean`'s loop writes `ntc` back to `tx_ring->next_to_clean` when it finishes
-- [x] `vnic_engine_run` has a `void` return type, the missing semicolon after `status |= VN_DESC_DD` is fixed, and it calls `napi_schedule()` (not `__napi_schedule()`)
-- [x] `vnic_engine_thread`'s parameter is `void *data`, and `priv->kick` is renamed to `priv->doorbell`
-- [x] Neither `goto out` path in `vnic_tx` skips `spin_unlock_bh()` (the unlock was moved to the `out:` label itself)
-- [x] `vnic_release`'s `struct snull_priv` is fixed to `struct vnic_priv`
 
 ## Environment setup before testing
 
