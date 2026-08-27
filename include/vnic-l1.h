@@ -36,9 +36,6 @@ struct vnic_ring {
  */
 
 struct vnic_priv {
-	//struct net_device_stats stats;
-	int status;
-
 	/*
 	 * a pointer here would need an extra kzalloc:
 	 * struct vnic_ring *tx_ring;
@@ -56,6 +53,7 @@ struct vnic_priv {
 	wait_queue_head_t wq;
 	struct task_struct *engine; // kthread
 	u32 rx_buf_size;
+	struct tasklet_struct intr_tasklet;
 };
 
 #endif

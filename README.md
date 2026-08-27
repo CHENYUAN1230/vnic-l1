@@ -11,7 +11,9 @@ register file (`priv->regs[]`) and an in-kernel **engine kthread** that plays th
 hardware. The driver never touches the "device" directly — it only reads and writes 32-bit registers
 through `vnic_reg_read()`/`vnic_reg_write()`, exactly as a real driver would talk to a PCIe NIC over
 MMIO. Writing the TX tail register (`TDT`) is the doorbell: it wakes the engine kthread, which
-consumes pending TX descriptors, marks them done, and schedules NAPI to reclaim them.
+consumes pending TX descriptors, marks them done, and raises a simulated interrupt (`ICR`/`ICS`) that
+a tasklet turns into NAPI scheduling — the same top-half/bottom-half split a real interrupt-driven
+NIC driver needs.
 
 This "Level 1" design deliberately has no PCI bus, no DMA, and no QEMU device model — everything is
 software, running in one kernel module. The goal is to build the entire descriptor-ring / NAPI /
@@ -28,8 +30,13 @@ completion-signalling working flow correctly before ever touching real hardware 
   it, then walks the `[TDH, TDT)` half-open range of pending TX descriptors. For each one it copies
   the frame into the next free RX slot, swaps the Ethernet/IPv4 src+dst addresses (an internal
   loopback, no real wire), marks both descriptors done (the `DD` ownership bit), updates the
-  packet/byte counters, and calls `napi_schedule()`. If the RX ring is full it stops and leaves the
-  TX descriptor unfinished - backpressure that stalls the queue instead of dropping frames.
+  packet/byte counters, and raises `VN_INT_TXDONE`/`VN_INT_RXAVAIL`/`VN_INT_RXEMPTY` via `ICS`. If
+  the RX ring is full it stops and leaves the TX descriptor unfinished - backpressure that stalls
+  the queue instead of dropping frames.
+- **`vnic_intr_tasklet`** — the simulated MSI bottom half: reads+clears `ICR`, ANDs against the
+  current `IMS` mask, and calls `napi_schedule()` only if a TX/RX-relevant cause is both set and
+  unmasked. Closes `IMS` (via `IMC`) the moment NAPI is scheduled so a poll already in flight isn't
+  redundantly re-woken; `vnic_poll` reopens it once there's genuinely no more work.
 - **`vnic_poll` / `vnic_tx_clean` / `vnic_rx`** — the NAPI poll callback drains completed TX
   descriptors (freeing the `sk_buff`, waking the queue if it had been stopped for backpressure) and
   delivers completed RX descriptors up the stack via `napi_gro_receive()`, refilling each slot with
@@ -42,17 +49,26 @@ the "device" underneath is a kthread instead of silicon.
 
 ## Status
 
+Phased plan follows the same Level 1 breakdown as the reference project this exercise is modeled
+on: Phases 1-4 build the datapath, Phases 5-7 harden and characterize it before ever touching real
+PCI/DMA/QEMU plumbing (that jump, if it happens, would be a separate "Level 2" effort - out of
+scope here for now).
+
 | Phase | Scope | Status |
 |---|---|---|
 | 1 | Netdev registration, fake register file, open/close lifecycle | Done |
 | 2 | TX descriptor ring, `ndo_start_xmit`, engine kthread, NAPI-driven TX reclaim, ring-full backpressure | Done |
 | 3 | RX ring (pre-posted skbs), engine loopback (MAC/IP swap), NAPI-driven RX delivery | Done |
-| 4 | Simulated MSI via `ICR`/`ICS`/`IMS`/`IMC` + tasklet, replacing the direct `napi_schedule()` shortcut | Planned |
+| 4 | Simulated MSI via `ICR`/`ICS`/`IMS`/`IMC` + tasklet, replacing the direct `napi_schedule()` shortcut | Done |
+| 5 | Concurrency/edge/lifecycle hardening - register-file locking, error-path cause reporting, MTU edge cases; KASAN/lockdep/kmemleak acceptance pass | Planned |
+| 6 | TCP/UDP functional verification (e.g. `iperf`) over the loopback path | Planned |
+| 7 | Stress + profiling across packet sizes, throughput/latency characterization | Planned |
 
-See [`Phase1_test.md`](Phase1_test.md), [`Phase2_test.md`](Phase2_test.md) and
-[`Phase3_test.md`](Phase3_test.md) for the test logs and bugs caught at each phase (a heap buffer
-overflow and a soft-lockup infinite loop in Phase 2; an RX skb-length bug and an RX-ring
-off-by-one NULL deref in Phase 3, both found by flood-testing past ring capacity).
+See [`Phase1_test.md`](Phase1_test.md), [`Phase2_test.md`](Phase2_test.md),
+[`Phase3_test.md`](Phase3_test.md) and [`Phase4_test.md`](Phase4_test.md) for the test logs and bugs
+caught at each phase: a heap buffer overflow and a soft-lockup infinite loop in Phase 2; an RX
+skb-length bug and an RX-ring off-by-one NULL deref in Phase 3 (both found by flood-testing past ring
+capacity); an uninitialized-variable bug caught at compile time in Phase 4.
 
 ## Building and loading
 
@@ -89,6 +105,7 @@ driver/Makefile          out-of-tree kbuild Makefile
 Phase1_test.md           Phase 1 test log
 Phase2_test.md           Phase 2 test log
 Phase3_test.md           Phase 3 test log
+Phase4_test.md           Phase 4 test log
 ```
 
 ## License

@@ -51,22 +51,70 @@ static void vnic_get_stats64(struct net_device *dev, struct rtnl_link_stats64 *s
 static int vnic_change_mtu(struct net_device *dev, int new_mtu);
 static void vnic_cleanup(void);
 static int vnic_init_module(void);
+static void vnic_intr_tasklet(struct tasklet_struct *t);
+
+
+static void vnic_intr_tasklet(struct tasklet_struct *t)
+{
+	struct vnic_priv *priv = from_tasklet(priv, t, intr_tasklet);
+	u32 cause = vnic_reg_read(priv, VN_REG_ICR);
+	u32 mask = vnic_reg_read(priv, VN_REG_IMS);
+	if (cause & mask & ~VN_INT_ERR) { // ERR alone shouldn't wake NAPI - it can't fix an OOM
+		if(napi_schedule_prep(&priv->napi)){
+			vnic_reg_write(priv, VN_REG_IMC, VN_INT_TXDONE | VN_INT_RXAVAIL | VN_INT_RXEMPTY); // close the masks
+			PDEBUG("vnic_intr_tasklet: masked TX/RX/RXEMPTY, mask now=0x%x\n", vnic_reg_read(priv, VN_REG_IMS));
+			__napi_schedule(&priv->napi) ;
+		}	
+		PDEBUG("vnic_intr_tasklet: cause=0x%x, mask=0x%x\n", cause, mask);
+	}
+}
 
 /*
  * write and read regster helper function
  */
 static void vnic_reg_write(struct vnic_priv *priv, u32 off, u32 val)
 {
-	priv->regs[off / 4] = val;
-	if(off == VN_REG_TDT || off == VN_REG_RDT){
-		priv->doorbell = true;
-		wake_up_interruptible(&priv->wq);
+	unsigned long flags;
+
+	if(off == VN_REG_ICS){
+		spin_lock_irqsave(&priv->lock, flags);
+		priv->regs[VN_REG_ICR/4] |= val;
+		spin_unlock_irqrestore(&priv->lock, flags);
+	}
+	else if(off == VN_REG_IMS){
+		spin_lock_irqsave(&priv->lock, flags);
+		priv->regs[VN_REG_IMS/4] |= val;
+		spin_unlock_irqrestore(&priv->lock, flags);
+	}
+	else if(off == VN_REG_IMC){
+		spin_lock_irqsave(&priv->lock, flags);
+		priv->regs[VN_REG_IMS/4] &= ~val;
+		spin_unlock_irqrestore(&priv->lock, flags);
+	}
+	else{
+		priv->regs[off / 4] = val;
+		if(off == VN_REG_TDT || off == VN_REG_RDT){
+			priv->doorbell = true;
+			wake_up_interruptible(&priv->wq);
+		}
 	}
 }
 
 static inline u32 vnic_reg_read(struct vnic_priv *priv, u32 off)
 {
-	return priv->regs[off / 4];
+	unsigned long flags;
+	u32 val;
+
+	if(off == VN_REG_ICR){
+		spin_lock_irqsave(&priv->lock, flags);
+		val = priv->regs[off / 4];
+		priv->regs[off / 4] = 0;
+		spin_unlock_irqrestore(&priv->lock, flags);
+		return val;
+	}
+
+	val = priv->regs[off / 4];
+	return val;
 }
 
 
@@ -142,6 +190,8 @@ static int vnic_open(struct net_device *dev)
 
 	PDEBUG("vnic_open: posted %u rx buffers, opening queue\n", priv->rx_ring.next_to_use);
 	napi_enable(&priv->napi);
+	tasklet_enable(&priv->intr_tasklet);
+	vnic_reg_write(priv, VN_REG_IMS, VN_INT_TXDONE | VN_INT_RXAVAIL | VN_INT_RXEMPTY | VN_INT_ERR); // re-arm, vnic_release() masked everything off
 	netif_start_queue(dev);
 
 out:
@@ -155,6 +205,8 @@ static int vnic_release(struct net_device *dev)
 	netif_stop_queue(dev); /* can't transmit any more */
 	PDEBUG("vnic_release: closing, draining rx ring\n");
 	napi_disable(&priv->napi); // wait out any in-flight vnic_rx() before draining the ring
+	tasklet_disable(&priv->intr_tasklet);
+	vnic_reg_write(priv, VN_REG_IMC, VN_INT_TXDONE | VN_INT_RXAVAIL | VN_INT_RXEMPTY | VN_INT_ERR); // no poll left to re-arm IMS
 	vnic_rx_drain(priv);
 
 	return 0;
@@ -287,8 +339,10 @@ static int vnic_rx(struct vnic_priv *priv, int budget)
 		ntc = (ntc + 1) % rx_ring->count;
 
 		while((ntu + 1) % rx_ring->count != ntc){ // catch up on refills that fell behind or previously failed
-			if (vnic_rx_buf_alloc(priv, rx_ring, ntu))
+			if (vnic_rx_buf_alloc(priv, rx_ring, ntu)) {
+				vnic_reg_write(priv, VN_REG_ICS, VN_INT_ERR);
 				break; // OOM, already logged; retry next round
+			}
 			dma_wmb(); // addr/bufs must be visible before clearing DD
 			WRITE_ONCE(rx_ring->desc[ntu].status, 0);
 			ntu = (ntu + 1) % rx_ring->count;
@@ -318,9 +372,12 @@ static int vnic_poll(struct napi_struct *napi, int budget)
 
 	vnic_tx_clean(priv, budget);
 	work_done = vnic_rx(priv, budget);
-	if(work_done < budget)
-		napi_complete_done(napi, work_done);
+	if(work_done < budget){
+		if(napi_complete_done(napi, work_done))
+			vnic_reg_write(priv, VN_REG_IMS, VN_INT_TXDONE | VN_INT_RXAVAIL | VN_INT_RXEMPTY);
 
+	}
+		
 	PDEBUG("vnic_poll: budget=%d work_done=%d\n", budget, work_done);
 	return work_done;
 }
@@ -358,13 +415,16 @@ static void vnic_engine_run(struct vnic_priv *priv)
 	u32 rxb = vnic_reg_read(priv, VN_REG_STAT_RXBYTES);
 	u32 rxdrop = vnic_reg_read(priv, VN_REG_STAT_RXDROP);
 	u32 th_start = th;
+	u32 rh_start;
 
 	spin_lock_bh(&rx_ring->lock); // mutually excludes this whole section from vnic_rx_drain()
 	rh = vnic_reg_read(priv, VN_REG_RDH);
 	rt = vnic_reg_read(priv, VN_REG_RDT);
+	rh_start = rh;
 	while(th != tt && rh != rt){ // one spot reserved to distinguish full vs. empty, same as TX
 		if(READ_ONCE(rx_ring->desc[rh].status) & VN_DESC_DD){
 			PDEBUG("vnic_engine_run: rx ring full at rh=%u, stalling th=%u\n", rh, th);
+			vnic_reg_write(priv, VN_REG_ICS, VN_INT_RXEMPTY);
 			break;
 		}
 		dma_rmb(); // pairs with wmb() in vnic_rx() before it clears DD
@@ -398,14 +458,19 @@ static void vnic_engine_run(struct vnic_priv *priv)
 	vnic_reg_write(priv, VN_REG_STAT_RXBYTES, rxb);
 	vnic_reg_write(priv, VN_REG_STAT_RXDROP, rxdrop);
 	spin_unlock_bh(&rx_ring->lock);
-	if (th != th_start)
+	if (th != th_start){
 		PDEBUG("vnic_engine_run: processed th %u->%u, txp=%u rxp=%u rxdrop=%u\n", th_start, th, txp, rxp, rxdrop);
-
+		vnic_reg_write(priv, VN_REG_ICS, VN_INT_TXDONE);
+	}
+	if (rh != rh_start)
+		vnic_reg_write(priv, VN_REG_ICS, VN_INT_RXAVAIL);
+	
+	
 	// tx ring (no lock needed - TDH/TDT are never touched by close)
 	vnic_reg_write(priv, VN_REG_TDH, th);
 	vnic_reg_write(priv, VN_REG_STAT_TXPKTS, txp);
 	vnic_reg_write(priv, VN_REG_STAT_TXBYTES, txb);
-	napi_schedule(&priv->napi); // checks napi_schedule_prep() internally; don't call __napi_schedule() directly
+	tasklet_schedule(&priv->intr_tasklet); // switch napi_schedule by using tasklet_schedule
 }
 
 static int vnic_engine_thread(void *data)
@@ -569,12 +634,13 @@ struct net_device *netdev; // only one device
 static void vnic_cleanup(void)
 {
 	if (netdev) {
+		struct vnic_priv *priv = netdev_priv(netdev);
 		PDEBUG("vnic_cleanup: unloading\n");
 		unregister_netdev(netdev);
-
-		struct vnic_priv *priv = netdev_priv(netdev);
 		if(priv->engine)
 			kthread_stop(priv->engine);
+		
+		tasklet_kill(&priv->intr_tasklet);
 		vnic_ring_free(&priv->rx_ring);
 		vnic_ring_free(&priv->tx_ring);
 		free_netdev(netdev); //will call netif_napi_del()
@@ -606,11 +672,17 @@ static int vnic_init_module(void)
 	priv = netdev_priv(netdev);
 	priv->dev = netdev;
 	netif_napi_add(netdev, &priv->napi, vnic_poll);
+
+	/* initial tasklet */
+	tasklet_setup(&priv->intr_tasklet, vnic_intr_tasklet); // setup already enable the tasklet
+	tasklet_disable(&priv->intr_tasklet); // disable first, enabled during open()
+
 	spin_lock_init(&priv->lock);
 	/* fill regs[] */
-	priv->regs[VN_REG_ID/4] = VN_ID_MAGIC;
-	priv->regs[VN_REG_VERSION/4] = VN_VERSION_1_0;
-	priv->regs[VN_REG_CAP/4] = VN_CAP_MSI | VN_CAP_MODER;
+	vnic_reg_write(priv, VN_REG_ID, VN_ID_MAGIC);
+	vnic_reg_write(priv, VN_REG_VERSION, VN_VERSION_1_0);
+	vnic_reg_write(priv, VN_REG_CAP, VN_CAP_MSI | VN_CAP_MODER);
+	vnic_reg_write(priv, VN_REG_IMS, VN_INT_TXDONE | VN_INT_RXAVAIL | VN_INT_RXEMPTY | VN_INT_ERR); // open all the masks
 
 	/* initial tx kthread */
 	init_waitqueue_head(&priv->wq);   // wq must be initialized before the engine thread can use it
