@@ -1,0 +1,535 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>VN1000 Lock Map</title>
+<style>
+  :root {
+    --bg: #f5f7f9;
+    --surface: #ffffff;
+    --ink: #172436;
+    --muted: #5c6b7e;
+    --line: #ccd5e0;
+    --tx: #a8580a;
+    --tx-soft: #f4e3cf;
+    --rx: #0e7c86;
+    --rx-soft: #d9eeef;
+    --reg: #6b4fa3;
+    --reg-soft: #e6def4;
+    --run: #b3455a;
+    --run-soft: #f5dfe3;
+    --mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    --sans: "IBM Plex Sans", -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+  }
+
+  :root:not([data-theme="light"]) {
+    @media (prefers-color-scheme: dark) {
+      --bg: #0b1420;
+      --surface: #121c2b;
+      --ink: #e8eef4;
+      --muted: #93a5ba;
+      --line: #2a3b4f;
+      --tx: #e2924a;
+      --tx-soft: #3a2c1a;
+      --rx: #4fc4ce;
+      --rx-soft: #123236;
+      --reg: #b79be8;
+      --reg-soft: #2a2140;
+      --run: #e88a9b;
+      --run-soft: #3a1f26;
+    }
+  }
+
+  :root[data-theme="dark"] {
+    --bg: #0b1420;
+    --surface: #121c2b;
+    --ink: #e8eef4;
+    --muted: #93a5ba;
+    --line: #2a3b4f;
+    --tx: #e2924a;
+    --tx-soft: #3a2c1a;
+    --rx: #4fc4ce;
+    --rx-soft: #123236;
+    --reg: #b79be8;
+    --reg-soft: #2a2140;
+    --run: #e88a9b;
+    --run-soft: #3a1f26;
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 16.5px;
+    line-height: 1.6;
+  }
+
+  .page {
+    max-width: 960px;
+    margin: 0 auto;
+    padding: 56px 24px 96px;
+    display: flex;
+    flex-direction: column;
+    gap: 44px;
+  }
+
+  header {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 30px;
+  }
+
+  .eyebrow {
+    font-family: var(--mono);
+    font-size: 13.5px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  h1 {
+    font-family: var(--mono);
+    font-size: clamp(30px, 4.4vw, 42px);
+    font-weight: 600;
+    margin: 0;
+    text-wrap: balance;
+    letter-spacing: -0.01em;
+  }
+
+  .lede {
+    font-size: 18px;
+    color: var(--muted);
+    max-width: 68ch;
+  }
+
+  .lede code, p code, li code, td code {
+    font-family: var(--mono);
+    font-size: 0.9em;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    padding: 0.05em 0.35em;
+  }
+
+  .update-note {
+    font-size: 15px;
+    color: var(--muted);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--run);
+    border-radius: 6px;
+    padding: 12px 16px;
+  }
+
+  section h2 {
+    font-family: var(--mono);
+    font-size: 14.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--muted);
+    margin: 0 0 16px;
+  }
+
+  figure { margin: 0; }
+
+  .diagram-frame {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 8px;
+    overflow-x: auto;
+  }
+
+  svg { display: block; width: 100%; height: auto; }
+
+  figcaption {
+    margin-top: 14px;
+    font-size: 15px;
+    color: var(--muted);
+    max-width: 68ch;
+  }
+
+  .svg-label { font-family: var(--mono); }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 15.5px;
+  }
+
+  .table-wrap {
+    overflow-x: auto;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+  }
+
+  th, td {
+    text-align: left;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--line);
+    vertical-align: top;
+  }
+
+  thead th {
+    font-family: var(--mono);
+    font-size: 13px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+    background: var(--surface);
+  }
+
+  tbody tr:last-child td { border-bottom: none; }
+
+  .dot {
+    display: inline-block;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    margin-right: 8px;
+    position: relative;
+    top: -1px;
+  }
+  .dot.tx { background: var(--tx); }
+  .dot.rx { background: var(--rx); }
+  .dot.reg { background: var(--reg); }
+  .dot.run { background: var(--run); }
+
+  ol.checklist {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  ol.checklist li {
+    display: flex;
+    gap: 14px;
+    align-items: baseline;
+    font-size: 16px;
+  }
+
+  ol.checklist .n {
+    font-family: var(--mono);
+    font-size: 13.5px;
+    color: var(--muted);
+    flex: 0 0 24px;
+  }
+
+  ol.checklist li.resolved .n { color: var(--rx); }
+  ol.checklist li.resolved { color: var(--muted); }
+  ol.checklist .status {
+    font-family: var(--mono);
+    font-size: 12.5px;
+    letter-spacing: 0.04em;
+    padding: 2px 7px;
+    border-radius: 4px;
+    flex: 0 0 auto;
+  }
+  li.resolved .status { background: var(--rx-soft); color: var(--rx); }
+  li.open .status { background: var(--tx-soft); color: var(--tx); }
+
+  footer {
+    font-size: 14px;
+    color: var(--muted);
+    border-top: 1px solid var(--line);
+    padding-top: 22px;
+  }
+</style>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+</head>
+<body>
+<div class="page">
+
+  <header>
+    <div class="eyebrow">vnic-l1 &middot; after Phase 6/7 &middot; concurrency audit</div>
+    <h1>Who takes which lock, and in what order</h1>
+    <p class="lede">
+      Three spinlocks and one mutex mediate every shared-state access and lifecycle transition in
+      the driver. This is the map to walk while auditing &mdash; one panel per lock, every call
+      site that takes it, and the ordering rule that has to hold everywhere.
+    </p>
+    <p class="update-note">
+      Updated after Phase 6's live crash fixes: <code>tx_ring-&gt;lock</code> is gone from
+      <code>vnic_engine_run()</code> entirely &mdash; it was added in Phase 5, then caused a real
+      soft lockup under sustained <code>iperf3</code> TCP load (held across the engine's whole
+      batch, starving <code>vnic_tx()</code>). The engine now excludes itself from
+      <code>tx_ring</code> with nothing but the DD-bit/barrier handshake, so
+      <code>tx_ring-&gt;lock</code> is back to being fully independent of the other two spinlocks.
+      The <code>run_lock</code> mutex added to close the RTNL gap is now drawn below too &mdash;
+      it doesn't nest with the spinlocks, but it does bracket every single thing a
+      <code>vnic_engine_run()</code> call does, including its nested <code>rx_ring</code>/
+      <code>priv</code> lock acquisitions.
+    </p>
+  </header>
+
+  <section>
+    <h2>Lock map</h2>
+    <figure class="diagram-frame">
+      <svg viewBox="0 0 1000 1380" role="img" aria-label="Four locking mechanisms in vnic-l1: tx_ring lock, standing alone with three consumers; rx_ring lock, with four consumers, nesting priv lock inside vnic_engine_run's rx-empty case; priv lock, always the innermost leaf; and run_lock, a mutex that brackets a whole engine run as a lifecycle barrier rather than a nested data lock.">
+        <defs>
+          <marker id="arr-tx" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <polygon points="0,0 10,5 0,10" style="fill: var(--tx);" />
+          </marker>
+          <marker id="arr-rx" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <polygon points="0,0 10,5 0,10" style="fill: var(--rx);" />
+          </marker>
+          <marker id="arr-reg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <polygon points="0,0 10,5 0,10" style="fill: var(--reg);" />
+          </marker>
+          <marker id="arr-run" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <polygon points="0,0 10,5 0,10" style="fill: var(--run);" />
+          </marker>
+        </defs>
+
+        <!-- ============ BAND 1: tx_ring->lock (standalone) ============ -->
+        <text x="30" y="36" class="svg-label" style="font-size:14.5px; fill: var(--muted); letter-spacing:0.06em;">TX_RING-&gt;LOCK — standalone, never nests with the other two</text>
+        <line x1="30" y1="48" x2="970" y2="48" style="stroke: var(--line); stroke-width:1;" />
+
+        <rect x="30" y="70" width="340" height="62" rx="8" style="fill: var(--surface); stroke: var(--line);" />
+        <text x="48" y="95" class="svg-label" style="font-size:16.5px; font-weight:600; fill: var(--ink);">vnic_tx()</text>
+        <text x="48" y="116" style="font-size:13.5px; fill: var(--muted); font-family: var(--sans);">ndo_start_xmit &middot; process context</text>
+
+        <rect x="30" y="150" width="340" height="62" rx="8" style="fill: var(--surface); stroke: var(--line);" />
+        <text x="48" y="175" class="svg-label" style="font-size:16.5px; font-weight:600; fill: var(--ink);">vnic_tx_poll()</text>
+        <text x="48" y="196" style="font-size:13.5px; fill: var(--muted); font-family: var(--sans);">called from vnic_poll() &middot; NAPI softirq</text>
+
+        <rect x="30" y="230" width="340" height="62" rx="8" style="fill: var(--surface); stroke: var(--line);" />
+        <text x="48" y="255" class="svg-label" style="font-size:16.5px; font-weight:600; fill: var(--ink);">vnic_tx_drain()</text>
+        <text x="48" y="276" style="font-size:13.5px; fill: var(--muted); font-family: var(--sans);">vnic_release() &middot; RTNL</text>
+
+        <rect x="650" y="70" width="320" height="240" rx="8" style="fill: var(--tx-soft); stroke: var(--tx); stroke-width:1.4;" />
+        <text x="810" y="106" text-anchor="middle" class="svg-label" style="font-size:18px; font-weight:600; fill: var(--tx);">tx_ring-&gt;lock</text>
+        <text x="810" y="132" text-anchor="middle" style="font-size:15px; fill: var(--ink); font-family: var(--sans);">protects tx_ring-&gt;desc[]</text>
+        <text x="810" y="152" text-anchor="middle" style="font-size:15px; fill: var(--ink); font-family: var(--sans);">and tx_ring-&gt;bufs[]</text>
+        <text x="810" y="174" text-anchor="middle" style="font-size:13.5px; fill: var(--muted); font-family: var(--sans);">tx_ring-&gt;next_to_use/clean</text>
+        <text x="810" y="268" text-anchor="middle" style="font-size:13.5px; fill: var(--tx); font-family: var(--mono); font-weight:600;">the engine kthread never</text>
+        <text x="810" y="286" text-anchor="middle" style="font-size:13.5px; fill: var(--tx); font-family: var(--mono); font-weight:600;">acquires this (Phase 6 fix)</text>
+
+        <line x1="370" y1="101" x2="646" y2="130" style="stroke: var(--tx); stroke-width:1.6;" marker-end="url(#arr-tx)" />
+        <text x="508" y="105" text-anchor="middle" class="svg-label" style="font-size:13.5px; fill: var(--tx);">spin_lock_bh</text>
+
+        <line x1="370" y1="181" x2="646" y2="190" style="stroke: var(--tx); stroke-width:1.6;" marker-end="url(#arr-tx)" />
+        <text x="508" y="176" text-anchor="middle" class="svg-label" style="font-size:13.5px; fill: var(--tx);">spin_lock (already in softirq)</text>
+
+        <line x1="370" y1="261" x2="646" y2="250" style="stroke: var(--tx); stroke-width:1.6;" marker-end="url(#arr-tx)" />
+        <text x="508" y="277" text-anchor="middle" class="svg-label" style="font-size:13.5px; fill: var(--tx);">spin_lock_bh</text>
+
+        <!-- ============ BAND 2: rx_ring->lock (nests priv->lock, one call site) ============ -->
+        <text x="30" y="350" class="svg-label" style="font-size:14.5px; fill: var(--muted); letter-spacing:0.06em;">RX_RING-&gt;LOCK — nests priv-&gt;lock inside vnic_engine_run()'s RXEMPTY write only</text>
+        <line x1="30" y1="362" x2="970" y2="362" style="stroke: var(--line); stroke-width:1;" />
+
+        <rect x="30" y="384" width="340" height="66" rx="8" style="fill: var(--surface); stroke: var(--line);" />
+        <text x="48" y="410" class="svg-label" style="font-size:16px; font-weight:600; fill: var(--ink);">vnic_rx_post() / vnic_rx_drain()</text>
+        <text x="48" y="432" style="font-size:13.5px; fill: var(--muted); font-family: var(--sans);">vnic_open() / vnic_release() &middot; RTNL</text>
+
+        <rect x="30" y="470" width="340" height="66" rx="8" style="fill: var(--surface); stroke: var(--line);" />
+        <text x="48" y="496" class="svg-label" style="font-size:16px; font-weight:600; fill: var(--ink);">vnic_engine_run()</text>
+        <text x="48" y="518" style="font-size:13.5px; fill: var(--muted); font-family: var(--sans);">engine kthread &middot; whole RX loop, see below</text>
+
+        <rect x="30" y="556" width="340" height="66" rx="8" style="fill: var(--surface); stroke: var(--line);" />
+        <text x="48" y="582" class="svg-label" style="font-size:16px; font-weight:600; fill: var(--ink);">vnic_rx_poll()</text>
+        <text x="48" y="604" style="font-size:13.5px; fill: var(--muted); font-family: var(--sans);">called from vnic_poll() &middot; NAPI softirq</text>
+
+        <rect x="650" y="384" width="320" height="238" rx="8" style="fill: var(--rx-soft); stroke: var(--rx); stroke-width:1.4;" />
+        <text x="810" y="420" text-anchor="middle" class="svg-label" style="font-size:18px; font-weight:600; fill: var(--rx);">rx_ring-&gt;lock</text>
+        <text x="810" y="446" text-anchor="middle" style="font-size:15px; fill: var(--ink); font-family: var(--sans);">protects rx_ring-&gt;desc[]</text>
+        <text x="810" y="466" text-anchor="middle" style="font-size:15px; fill: var(--ink); font-family: var(--sans);">and rx_ring-&gt;bufs[]</text>
+        <text x="810" y="488" text-anchor="middle" style="font-size:13.5px; fill: var(--muted); font-family: var(--sans);">rx_ring-&gt;next_to_use/clean</text>
+        <text x="810" y="582" text-anchor="middle" style="font-size:13.5px; fill: var(--rx); font-family: var(--mono); font-weight:600;">priv-&gt;lock nests here only</text>
+        <text x="810" y="600" text-anchor="middle" style="font-size:13.5px; fill: var(--rx); font-family: var(--mono); font-weight:600;">for the RXEMPTY case &darr;</text>
+
+        <line x1="370" y1="411" x2="646" y2="434" style="stroke: var(--rx); stroke-width:1.6;" marker-end="url(#arr-rx)" />
+        <text x="508" y="415" text-anchor="middle" class="svg-label" style="font-size:13.5px; fill: var(--rx);">spin_lock_bh (both)</text>
+
+        <line x1="370" y1="503" x2="646" y2="480" style="stroke: var(--rx); stroke-width:1.6;" marker-end="url(#arr-rx)" />
+        <text x="508" y="500" text-anchor="middle" class="svg-label" style="font-size:13.5px; fill: var(--rx);">spin_lock_bh</text>
+
+        <line x1="370" y1="589" x2="646" y2="540" style="stroke: var(--rx); stroke-width:1.6;" marker-end="url(#arr-rx)" />
+        <text x="508" y="608" text-anchor="middle" class="svg-label" style="font-size:13.5px; fill: var(--rx);">spin_lock (already in softirq)</text>
+
+        <!-- ============ BAND 3: priv->lock (innermost, leaf) ============ -->
+        <text x="30" y="682" class="svg-label" style="font-size:14.5px; fill: var(--muted); letter-spacing:0.06em;">PRIV-&gt;LOCK — innermost, always a leaf</text>
+        <line x1="30" y1="694" x2="970" y2="694" style="stroke: var(--line); stroke-width:1;" />
+
+        <rect x="30" y="716" width="340" height="60" rx="8" style="fill: var(--surface); stroke: var(--line);" />
+        <text x="48" y="742" class="svg-label" style="font-size:15.5px; font-weight:600; fill: var(--ink);">vnic_open() / vnic_release()</text>
+        <text x="48" y="763" style="font-size:13px; fill: var(--muted); font-family: var(--sans);">RTNL &middot; arms / disarms IMS,IMC</text>
+
+        <rect x="30" y="792" width="340" height="60" rx="8" style="fill: var(--surface); stroke: var(--line);" />
+        <text x="48" y="818" class="svg-label" style="font-size:15.5px; font-weight:600; fill: var(--ink);">vnic_engine_run() &mdash; RXEMPTY</text>
+        <text x="48" y="839" style="font-size:13px; fill: var(--muted); font-family: var(--sans);">nested under rx_ring-&gt;lock, ring-full case only</text>
+
+        <rect x="30" y="868" width="340" height="60" rx="8" style="fill: var(--surface); stroke: var(--line);" />
+        <text x="48" y="894" class="svg-label" style="font-size:15.5px; font-weight:600; fill: var(--ink);">vnic_engine_run() &mdash; TXDONE/RXAVAIL</text>
+        <text x="48" y="915" style="font-size:13px; fill: var(--muted); font-family: var(--sans);">standalone &middot; runs after rx_ring-&gt;lock is released</text>
+
+        <rect x="30" y="944" width="340" height="60" rx="8" style="fill: var(--surface); stroke: var(--line);" />
+        <text x="48" y="970" class="svg-label" style="font-size:15.5px; font-weight:600; fill: var(--ink);">vnic_poll()</text>
+        <text x="48" y="991" style="font-size:13px; fill: var(--muted); font-family: var(--sans);">IMS reopen &middot; standalone, NAPI softirq</text>
+
+        <rect x="30" y="1020" width="340" height="60" rx="8" style="fill: var(--surface); stroke: var(--line);" />
+        <text x="48" y="1046" class="svg-label" style="font-size:15.5px; font-weight:600; fill: var(--ink);">vnic_intr_tasklet()</text>
+        <text x="48" y="1067" style="font-size:13px; fill: var(--muted); font-family: var(--sans);">ICR read + IMC write &middot; tasklet softirq</text>
+
+        <rect x="650" y="716" width="320" height="364" rx="8" style="fill: var(--reg-soft); stroke: var(--reg); stroke-width:1.4;" />
+        <text x="810" y="752" text-anchor="middle" class="svg-label" style="font-size:18px; font-weight:600; fill: var(--reg);">priv-&gt;lock</text>
+        <text x="810" y="778" text-anchor="middle" style="font-size:15px; fill: var(--ink); font-family: var(--sans);">protects regs[]</text>
+        <text x="810" y="798" text-anchor="middle" style="font-size:15px; fill: var(--ink); font-family: var(--sans);">for ICR / ICS / IMS / IMC only</text>
+        <text x="810" y="822" text-anchor="middle" style="font-size:13.5px; fill: var(--muted); font-family: var(--sans);">every other register (TDH/TDT/RDH/RDT/STAT_*)</text>
+        <text x="810" y="840" text-anchor="middle" style="font-size:13.5px; fill: var(--muted); font-family: var(--sans);">is a plain unlocked read/write &mdash; not shown here</text>
+        <text x="810" y="866" text-anchor="middle" style="font-size:14.5px; fill: var(--reg); font-family: var(--mono); font-weight:600;">spin_lock_irqsave</text>
+        <text x="810" y="1054" text-anchor="middle" style="font-size:13.5px; fill: var(--reg); font-family: var(--mono); font-weight:600;">never contains another lock</text>
+
+        <line x1="370" y1="741" x2="646" y2="775" style="stroke: var(--reg); stroke-width:1.6;" marker-end="url(#arr-reg)" />
+        <text x="508" y="745" text-anchor="middle" class="svg-label" style="font-size:13.5px; fill: var(--reg);">irqsave (IMS,IMC)</text>
+
+        <line x1="370" y1="817" x2="646" y2="815" style="stroke: var(--reg); stroke-width:1.6; stroke-dasharray: 3 3;" marker-end="url(#arr-reg)" />
+        <text x="508" y="808" text-anchor="middle" class="svg-label" style="font-size:13.5px; fill: var(--reg);">irqsave (ICS) &mdash; nested*</text>
+
+        <line x1="370" y1="893" x2="646" y2="855" style="stroke: var(--reg); stroke-width:1.6;" marker-end="url(#arr-reg)" />
+        <text x="508" y="912" text-anchor="middle" class="svg-label" style="font-size:13.5px; fill: var(--reg);">irqsave (ICS) &times;2, standalone</text>
+
+        <line x1="370" y1="969" x2="646" y2="895" style="stroke: var(--reg); stroke-width:1.6;" marker-end="url(#arr-reg)" />
+        <text x="508" y="988" text-anchor="middle" class="svg-label" style="font-size:13.5px; fill: var(--reg);">irqsave (IMS)</text>
+
+        <line x1="370" y1="1045" x2="646" y2="935" style="stroke: var(--reg); stroke-width:1.6;" marker-end="url(#arr-reg)" />
+        <text x="508" y="1065" text-anchor="middle" class="svg-label" style="font-size:13.5px; fill: var(--reg);">irqsave (ICR read, IMC write)</text>
+
+        <!-- ============ BAND 4: run_lock (mutex, lifecycle barrier) ============ -->
+        <text x="30" y="1130" class="svg-label" style="font-size:14.5px; fill: var(--muted); letter-spacing:0.06em;">RUN_LOCK — mutex, lifecycle barrier, not a data lock</text>
+        <line x1="30" y1="1142" x2="970" y2="1142" style="stroke: var(--line); stroke-width:1;" />
+
+        <rect x="30" y="1164" width="340" height="66" rx="8" style="fill: var(--surface); stroke: var(--line);" />
+        <text x="48" y="1190" class="svg-label" style="font-size:16px; font-weight:600; fill: var(--ink);">vnic_engine_thread()</text>
+        <text x="48" y="1212" style="font-size:13.5px; fill: var(--muted); font-family: var(--sans);">wraps every vnic_engine_run() call</text>
+
+        <rect x="30" y="1250" width="340" height="66" rx="8" style="fill: var(--surface); stroke: var(--line);" />
+        <text x="48" y="1276" class="svg-label" style="font-size:16px; font-weight:600; fill: var(--ink);">vnic_release()</text>
+        <text x="48" y="1298" style="font-size:13.5px; fill: var(--muted); font-family: var(--sans);">quiesce: lock then immediately unlock &middot; RTNL</text>
+
+        <rect x="650" y="1164" width="320" height="152" rx="8" style="fill: var(--run-soft); stroke: var(--run); stroke-width:1.4;" />
+        <text x="810" y="1200" text-anchor="middle" class="svg-label" style="font-size:18px; font-weight:600; fill: var(--run);">run_lock</text>
+        <text x="810" y="1226" text-anchor="middle" style="font-size:14px; fill: var(--ink); font-family: var(--sans);">brackets a whole vnic_engine_run() call &mdash;</text>
+        <text x="810" y="1246" text-anchor="middle" style="font-size:14px; fill: var(--ink); font-family: var(--sans);">every lock it takes above happens inside this</text>
+        <text x="810" y="1266" text-anchor="middle" style="font-size:14px; fill: var(--ink); font-family: var(--sans);">held section, but this itself never nests</text>
+        <text x="810" y="1286" text-anchor="middle" style="font-size:14px; fill: var(--ink); font-family: var(--sans);">inside any of the three spinlocks above</text>
+        <text x="810" y="1306" text-anchor="middle" style="font-size:13px; fill: var(--muted); font-family: var(--sans);">mutex_lock() / mutex_unlock(), no critical section</text>
+
+        <line x1="370" y1="1191" x2="646" y2="1230" style="stroke: var(--run); stroke-width:1.6;" marker-end="url(#arr-run)" />
+        <text x="508" y="1195" text-anchor="middle" class="svg-label" style="font-size:13.5px; fill: var(--run);">held for the run's duration</text>
+
+        <line x1="370" y1="1277" x2="646" y2="1250" style="stroke: var(--run); stroke-width:1.6;" marker-end="url(#arr-run)" />
+        <text x="508" y="1298" text-anchor="middle" class="svg-label" style="font-size:13.5px; fill: var(--run);">waits out a run already in flight</text>
+
+      </svg>
+    </figure>
+    <figcaption>
+      Every arrow is a real lock/mutex call site, traced from the current source.
+      <span class="dot tx"></span><code>tx_ring-&gt;lock</code>,
+      <span class="dot rx"></span><code>rx_ring-&gt;lock</code>,
+      <span class="dot reg"></span><code>priv-&gt;lock</code>,
+      <span class="dot run"></span><code>run_lock</code> — the dashed arrow marks the one
+      <code>vnic_engine_run()</code> call site marked <strong>nested*</strong>: its
+      <code>RXEMPTY</code> write happens while <code>rx_ring-&gt;lock</code> is still held. Its
+      <code>TXDONE</code>/<code>RXAVAIL</code> writes happen after <code>rx_ring-&gt;lock</code>
+      is released, so neither ring lock is held at that point — only <code>run_lock</code>, from
+      the caller.
+    </figcaption>
+  </section>
+
+  <section>
+    <h2>The ordering rule</h2>
+    <figure class="diagram-frame">
+      <svg viewBox="0 0 1000 300" role="img" aria-label="tx_ring lock stands alone, never nesting with anything. rx_ring lock nests priv lock inside it for one call site. run_lock is a separate mutex axis: it brackets a whole engine run end to end, so rx_ring lock and priv lock both happen inside it during a run, but run_lock itself is never acquired while any spinlock is held.">
+        <rect x="20" y="50" width="270" height="86" rx="8" style="fill: var(--tx-soft); stroke: var(--tx); stroke-width:1.4;" />
+        <text x="155" y="86" text-anchor="middle" class="svg-label" style="font-size:16px; font-weight:600; fill: var(--tx);">tx_ring-&gt;lock</text>
+        <text x="155" y="109" text-anchor="middle" style="font-size:13px; fill: var(--muted); font-family: var(--sans);">standalone — no nesting</text>
+        <text x="155" y="126" text-anchor="middle" style="font-size:13px; fill: var(--muted); font-family: var(--sans);">with either lock below</text>
+
+        <line x1="305" y1="93" x2="366" y2="93" style="stroke: var(--rx); stroke-width:2; stroke-dasharray: 4 4;" marker-end="url(#arr-rx)" />
+
+        <rect x="370" y="50" width="270" height="86" rx="8" style="fill: var(--rx-soft); stroke: var(--rx); stroke-width:1.4;" />
+        <text x="505" y="86" text-anchor="middle" class="svg-label" style="font-size:16px; font-weight:600; fill: var(--rx);">rx_ring-&gt;lock</text>
+        <text x="505" y="109" text-anchor="middle" style="font-size:13px; fill: var(--muted); font-family: var(--sans);">outer, for the one case</text>
+        <text x="505" y="126" text-anchor="middle" style="font-size:13px; fill: var(--muted); font-family: var(--sans);">that nests priv-&gt;lock</text>
+
+        <line x1="655" y1="93" x2="716" y2="93" style="stroke: var(--reg); stroke-width:2; stroke-dasharray: 4 4;" marker-end="url(#arr-reg)" />
+
+        <rect x="720" y="50" width="260" height="86" rx="8" style="fill: var(--reg-soft); stroke: var(--reg); stroke-width:1.4;" />
+        <text x="850" y="86" text-anchor="middle" class="svg-label" style="font-size:16px; font-weight:600; fill: var(--reg);">priv-&gt;lock</text>
+        <text x="850" y="109" text-anchor="middle" style="font-size:13px; fill: var(--muted); font-family: var(--sans);">innermost,</text>
+        <text x="850" y="126" text-anchor="middle" style="font-size:13px; fill: var(--muted); font-family: var(--sans);">always a leaf</text>
+
+        <line x1="545" y1="155" x2="545" y2="188" style="stroke: var(--run); stroke-width:1.8; stroke-dasharray: 4 4;" marker-end="url(#arr-run)" />
+        <text x="620" y="175" style="font-size:13px; fill: var(--muted); font-family: var(--sans);">both happen inside a run_lock section</text>
+
+        <rect x="410" y="192" width="270" height="80" rx="8" style="fill: var(--run-soft); stroke: var(--run); stroke-width:1.4;" />
+        <text x="545" y="226" text-anchor="middle" class="svg-label" style="font-size:16px; font-weight:600; fill: var(--run);">run_lock (mutex)</text>
+        <text x="545" y="248" text-anchor="middle" style="font-size:13px; fill: var(--muted); font-family: var(--sans);">a separate axis — brackets the whole</text>
+        <text x="545" y="264" text-anchor="middle" style="font-size:13px; fill: var(--muted); font-family: var(--sans);">engine run, never held under a spinlock</text>
+
+        <text x="500" y="292" text-anchor="middle" style="font-size:13.5px; fill: var(--muted); font-family: var(--sans);">Traced across every acquisition site in vnic-l1.c — holds with no reversal. tx_ring-&gt;lock reaching for rx_ring-&gt;lock or priv-&gt;lock, in either direction, would be new and worth flagging.</text>
+      </svg>
+    </figure>
+  </section>
+
+  <section>
+    <h2>Reference table</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>Lock</th><th>Call site</th><th>Context</th><th>Variant</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><span class="dot tx"></span><code>tx_ring-&gt;lock</code></td><td><code>vnic_tx()</code></td><td>ndo_start_xmit</td><td><code>spin_lock_bh</code></td></tr>
+          <tr><td><span class="dot tx"></span><code>tx_ring-&gt;lock</code></td><td><code>vnic_tx_poll()</code></td><td>NAPI softirq</td><td><code>spin_lock</code></td></tr>
+          <tr><td><span class="dot tx"></span><code>tx_ring-&gt;lock</code></td><td><code>vnic_tx_drain()</code></td><td>RTNL (release)</td><td><code>spin_lock_bh</code></td></tr>
+          <tr><td><span class="dot rx"></span><code>rx_ring-&gt;lock</code></td><td><code>vnic_rx_post()</code></td><td>RTNL (open)</td><td><code>spin_lock_bh</code></td></tr>
+          <tr><td><span class="dot rx"></span><code>rx_ring-&gt;lock</code></td><td><code>vnic_rx_drain()</code></td><td>RTNL (release)</td><td><code>spin_lock_bh</code></td></tr>
+          <tr><td><span class="dot rx"></span><code>rx_ring-&gt;lock</code></td><td><code>vnic_engine_run()</code></td><td>engine kthread</td><td><code>spin_lock_bh</code>, whole RX loop</td></tr>
+          <tr><td><span class="dot rx"></span><code>rx_ring-&gt;lock</code></td><td><code>vnic_rx_poll()</code></td><td>NAPI softirq</td><td><code>spin_lock</code></td></tr>
+          <tr><td><span class="dot reg"></span><code>priv-&gt;lock</code></td><td><code>vnic_open()</code> / <code>vnic_release()</code></td><td>RTNL</td><td><code>spin_lock_irqsave</code></td></tr>
+          <tr><td><span class="dot reg"></span><code>priv-&gt;lock</code></td><td><code>vnic_engine_run()</code> &mdash; RXEMPTY</td><td>engine kthread</td><td><code>spin_lock_irqsave</code>, nested* under rx_ring</td></tr>
+          <tr><td><span class="dot reg"></span><code>priv-&gt;lock</code></td><td><code>vnic_engine_run()</code> &mdash; TXDONE/RXAVAIL</td><td>engine kthread</td><td><code>spin_lock_irqsave</code>, standalone</td></tr>
+          <tr><td><span class="dot reg"></span><code>priv-&gt;lock</code></td><td><code>vnic_poll()</code> &mdash; IMS reopen</td><td>NAPI softirq</td><td><code>spin_lock_irqsave</code></td></tr>
+          <tr><td><span class="dot reg"></span><code>priv-&gt;lock</code></td><td><code>vnic_intr_tasklet()</code></td><td>tasklet softirq</td><td><code>spin_lock_irqsave</code></td></tr>
+          <tr><td><span class="dot run"></span><code>run_lock</code></td><td><code>vnic_engine_thread()</code></td><td>engine kthread</td><td><code>mutex_lock</code>, held for the whole run</td></tr>
+          <tr><td><span class="dot run"></span><code>run_lock</code></td><td><code>vnic_release()</code></td><td>RTNL</td><td><code>mutex_lock</code>+<code>unlock</code> back to back, quiesce only</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section>
+    <h2>Audit status</h2>
+    <ol class="checklist">
+      <li class="resolved"><span class="n">01</span><span class="status">resolved</span><span>Every <code>rx_ring-&gt;lock</code>/<code>tx_ring-&gt;lock</code> site traced by hand &mdash; the <code>_bh</code>/plain split matches each caller's actual context everywhere.</span></li>
+      <li class="resolved"><span class="n">02</span><span class="status">resolved</span><span>No call site reverses the order &mdash; <code>priv-&gt;lock</code> is confirmed a leaf everywhere; nothing takes it first and then reaches for <code>rx_ring-&gt;lock</code>/<code>tx_ring-&gt;lock</code>.</span></li>
+      <li class="resolved"><span class="n">03</span><span class="status">resolved</span><span><code>vnic_tx()</code>'s <code>ndo_start_xmit</code> is still not RTNL-serialized, but <code>vnic_release()</code> calls <code>netif_tx_disable()</code> (waits out an in-flight <code>vnic_tx()</code>) and quiesces <code>run_lock</code> (waits out an in-progress <code>vnic_engine_run()</code>) before draining either ring - closing the gap without needing RTNL itself.</span></li>
+      <li class="resolved"><span class="n">05</span><span class="status">resolved</span><span><code>tx_ring-&gt;lock</code> removed from <code>vnic_engine_run()</code> (Phase 6) after it caused a real soft lockup under sustained <code>iperf3</code> TCP load - a spinlock held across the engine's whole batch starved <code>vnic_tx()</code>'s hot path badly enough to trip the watchdog. The engine now relies solely on the DD-bit/barrier handshake plus <code>run_lock</code> for TX exclusion.</span></li>
+      <li class="open"><span class="n">04</span><span class="status">open</span><span>This map is still a manual trace. Stage 1's <code>lockdep</code> build (deferred) is what actually proves it exhaustively, across every code path.</span></li>
+    </ol>
+  </section>
+
+  <footer>
+    Traced from <code>driver/vnic-l1.c</code> as of the Phase 7 commit. Regenerate this map if any lock's call sites change before re-running the audit.
+  </footer>
+
+</div>
+
+
+</body>
+</html>

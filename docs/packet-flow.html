@@ -1,0 +1,434 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>VN1000 Packet Flow</title>
+<style>
+  :root {
+    --bg: #f5f7f9;
+    --surface: #ffffff;
+    --ink: #172436;
+    --muted: #5c6b7e;
+    --line: #ccd5e0;
+    --fn: #2f5fb3;
+    --fn-soft: #dde6f6;
+    --api: #a8720a;
+    --api-soft: #f4e7cf;
+    --trig: #476070;
+    --trig-soft: #e2e8ec;
+    --mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    --sans: "IBM Plex Sans", -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+  }
+
+  :root:not([data-theme="light"]) {
+    @media (prefers-color-scheme: dark) {
+      --bg: #0b1420;
+      --surface: #121c2b;
+      --ink: #e8eef4;
+      --muted: #93a5ba;
+      --line: #2a3b4f;
+      --fn: #86aeef;
+      --fn-soft: #1b2c47;
+      --api: #e0a24c;
+      --api-soft: #3a2c14;
+      --trig: #a9bbc8;
+      --trig-soft: #202e3a;
+    }
+  }
+
+  :root[data-theme="dark"] {
+    --bg: #0b1420;
+    --surface: #121c2b;
+    --ink: #e8eef4;
+    --muted: #93a5ba;
+    --line: #2a3b4f;
+    --fn: #86aeef;
+    --fn-soft: #1b2c47;
+    --api: #e0a24c;
+    --api-soft: #3a2c14;
+    --trig: #a9bbc8;
+    --trig-soft: #202e3a;
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 16.5px;
+    line-height: 1.6;
+  }
+
+  .page {
+    max-width: 980px;
+    margin: 0 auto;
+    padding: 56px 24px 96px;
+    display: flex;
+    flex-direction: column;
+    gap: 34px;
+  }
+
+  header {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 30px;
+  }
+
+  .eyebrow {
+    font-family: var(--mono);
+    font-size: 13.5px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  h1 {
+    font-family: var(--mono);
+    font-size: clamp(28px, 4vw, 40px);
+    font-weight: 600;
+    margin: 0;
+    text-wrap: balance;
+    letter-spacing: -0.01em;
+  }
+
+  .lede {
+    font-size: 18px;
+    color: var(--muted);
+    max-width: 68ch;
+  }
+
+  .lede code { font-family: var(--mono); font-size: 0.9em; background: var(--surface); border: 1px solid var(--line); border-radius: 4px; padding: 0.05em 0.35em; }
+
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px 24px;
+    font-size: 14.5px;
+    color: var(--muted);
+  }
+  .legend span { display: inline-flex; align-items: center; gap: 8px; }
+  .sw { width: 13px; height: 13px; border-radius: 3px; display: inline-block; }
+  .sw.fn { background: var(--fn); }
+  .sw.api { background: var(--api); }
+  .sw.trig { background: var(--trig); }
+
+  figure { margin: 0; }
+  .diagram-frame {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 8px;
+    overflow-x: auto;
+  }
+  svg { display: block; width: 100%; height: auto; }
+  .svg-label { font-family: var(--mono); }
+
+  figcaption {
+    margin-top: 14px;
+    font-size: 15px;
+    color: var(--muted);
+    max-width: 70ch;
+  }
+
+  .refs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 20px;
+    font-family: var(--mono);
+    font-size: 13px;
+    color: var(--muted);
+    border-top: 1px solid var(--line);
+    padding-top: 18px;
+  }
+</style>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+</head>
+<body>
+<div class="page">
+
+  <header>
+    <div class="eyebrow">vnic-l1 &middot; call-flow reference &middot; after Phase 6/7</div>
+    <h1>From insmod to rmmod, one packet along the way</h1>
+    <p class="lede">
+      The full device lifecycle around <code>vnic_loop0</code> &mdash; module load, interface up,
+      a TX/RX round trip traced from <code>ndo_start_xmit</code> to delivery back up the stack,
+      interface down, module unload &mdash; in the order it actually happens. Each band is a
+      different execution context; crossing a band boundary is a real hand-off (a wakeup, a
+      scheduled softirq), not just a function call.
+    </p>
+    <div class="legend">
+      <span><span class="sw trig"></span>external trigger / kernel core</span>
+      <span><span class="sw fn"></span>vnic-l1's own function</span>
+      <span><span class="sw api"></span>kernel API vnic-l1 calls into</span>
+    </div>
+  </header>
+
+  <section>
+    <figure class="diagram-frame">
+      <svg viewBox="0 0 1000 3190" role="img" aria-label="Flowchart of the full vnic-l1 device lifecycle: insmod runs vnic_init_module, which allocates the netdev, creates the engine kthread (idle, sleeping on a wait queue), creates the disabled tasklet, allocates the TX and RX rings, and registers the netdev, leaving the interface down; ip link set up runs vnic_open, which pre-posts every RX buffer, enables NAPI and the tasklet, arms the interrupt mask, and starts the queue; then one packet's TX/RX round trip happens, repeating for every packet while the interface is up — ping triggers ndo_start_xmit and vnic_tx in process context, which rings the TDT doorbell and wakes the engine kthread; vnic_engine_run does the loopback copy under rx_ring lock, always swapping the Ethernet source and destination and additionally swapping IPv4 addresses, with the only remaining drop path being a frame too short to hold an Ethernet header, checked before the RX slot is ever touched; it raises an interrupt cause via ICS and unconditionally schedules a tasklet; the tasklet vnic_intr_tasklet reads and clears ICR, checks it against the IMS mask, and if a TX or RX cause is pending, closes the mask via IMC and schedules NAPI; NAPI softirq runs vnic_poll, which calls vnic_tx_poll to free the completed skb and wake the queue, and vnic_rx_poll to deliver the frame via napi_gro_receive and refill the ring; when there is no more work, napi_complete_done reopens IMS; then ip link set down runs vnic_release, which stops the queue, disables NAPI and the tasklet, waits out an in-progress engine run via the run_lock mutex, masks every interrupt cause, and drains both rings; finally rmmod runs vnic_cleanup, which unregisters the netdev, stops the engine kthread, kills the tasklet, frees both rings, and frees the netdev.">
+        <defs>
+          <marker id="arr-fn" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <polygon points="0,0 10,5 0,10" style="fill: var(--fn);" />
+          </marker>
+          <marker id="arr-api" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <polygon points="0,0 10,5 0,10" style="fill: var(--api);" />
+          </marker>
+          <marker id="arr-trig" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <polygon points="0,0 10,5 0,10" style="fill: var(--trig);" />
+          </marker>
+          <marker id="arr-muted" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <polygon points="0,0 10,5 0,10" style="fill: var(--muted);" />
+          </marker>
+        </defs>
+
+        <!-- ============ LIFECYCLE: MODULE LOAD ============ -->
+        <rect x="290" y="14" width="420" height="62" rx="8" style="fill: var(--trig-soft); stroke: var(--trig); stroke-width:1.4;" />
+        <text x="500" y="41" text-anchor="middle" class="svg-label" style="font-size:16px; font-weight:600; fill: var(--trig);">sudo insmod vnic-l1.ko</text>
+        <text x="500" y="62" text-anchor="middle" style="font-size:13px; fill: var(--muted); font-family: var(--sans);">module_init(vnic_init_module)</text>
+
+        <line x1="500" y1="76" x2="500" y2="118" style="stroke: var(--trig); stroke-width:1.6;" marker-end="url(#arr-trig)" />
+
+        <text x="20" y="114" class="svg-label" style="font-size:14.5px; fill: var(--muted); letter-spacing:0.06em;">MODULE LOAD &mdash; process context (insmod)</text>
+        <line x1="20" y1="126" x2="980" y2="126" style="stroke: var(--line); stroke-width:1;" />
+
+        <rect x="190" y="150" width="620" height="200" rx="8" style="fill: var(--fn-soft); stroke: var(--fn); stroke-width:1.4;" />
+        <text x="500" y="178" text-anchor="middle" class="svg-label" style="font-size:17px; font-weight:600; fill: var(--fn);">vnic_init_module()</text>
+        <text x="500" y="200" text-anchor="middle" style="font-size:14px; fill: var(--ink); font-family: var(--sans);">alloc_etherdev(), netdev_ops, random MAC, min/max_mtu</text>
+        <text x="500" y="220" text-anchor="middle" style="font-size:14px; fill: var(--ink); font-family: var(--sans);">netif_napi_add(); tasklet_setup() then tasklet_disable()</text>
+        <text x="500" y="240" text-anchor="middle" style="font-size:14px; fill: var(--ink); font-family: var(--sans);">spin_lock_init(&amp;priv-&gt;lock); mutex_init(&amp;priv-&gt;run_lock)</text>
+        <text x="500" y="258" text-anchor="middle" style="font-size:13px; fill: var(--muted); font-family: var(--sans);">seeds ID/VERSION/CAP/IMS registers</text>
+        <text x="500" y="278" text-anchor="middle" style="font-size:14px; fill: var(--ink); font-family: var(--sans);">kthread_run(vnic_engine_thread) &mdash; sleeps on priv-&gt;wq</text>
+        <text x="500" y="298" text-anchor="middle" style="font-size:13px; fill: var(--muted); font-family: var(--sans);">vnic_ring_alloc() x2, ring-base regs, register_netdev()</text>
+
+        <line x1="500" y1="350" x2="500" y2="392" style="stroke: var(--fn); stroke-width:1.6;" marker-end="url(#arr-fn)" />
+        <text x="500" y="378" text-anchor="middle" style="font-size:13.5px; fill: var(--muted); font-family: var(--sans);">engine kthread idle, tasklet disabled &mdash; interface exists but is down</text>
+
+        <!-- ============ LIFECYCLE: INTERFACE UP ============ -->
+        <rect x="290" y="424" width="420" height="62" rx="8" style="fill: var(--trig-soft); stroke: var(--trig); stroke-width:1.4;" />
+        <text x="500" y="451" text-anchor="middle" class="svg-label" style="font-size:16px; font-weight:600; fill: var(--trig);">sudo ip link set vnic_loop0 up</text>
+        <text x="500" y="472" text-anchor="middle" style="font-size:13px; fill: var(--muted); font-family: var(--sans);">kernel calls .ndo_open</text>
+
+        <line x1="500" y1="486" x2="500" y2="528" style="stroke: var(--trig); stroke-width:1.6;" marker-end="url(#arr-trig)" />
+
+        <text x="20" y="524" class="svg-label" style="font-size:14.5px; fill: var(--muted); letter-spacing:0.06em;">INTERFACE UP &mdash; process context, RTNL (ndo_open)</text>
+        <line x1="20" y1="536" x2="980" y2="536" style="stroke: var(--line); stroke-width:1;" />
+
+        <rect x="190" y="560" width="620" height="180" rx="8" style="fill: var(--fn-soft); stroke: var(--fn); stroke-width:1.4;" />
+        <text x="500" y="588" text-anchor="middle" class="svg-label" style="font-size:17px; font-weight:600; fill: var(--fn);">vnic_open()</text>
+        <text x="500" y="610" text-anchor="middle" style="font-size:14px; fill: var(--ink); font-family: var(--sans);">priv-&gt;rx_buf_size = dev-&gt;mtu + overhead</text>
+        <text x="500" y="630" text-anchor="middle" style="font-size:14px; fill: var(--ink); font-family: var(--sans);">vnic_rx_post() &mdash; pre-posts every RX skb, writes RDT</text>
+        <text x="500" y="650" text-anchor="middle" style="font-size:14px; fill: var(--ink); font-family: var(--sans);">napi_enable(); tasklet_enable() &mdash; both live for the first time</text>
+        <text x="500" y="670" text-anchor="middle" style="font-size:14px; fill: var(--ink); font-family: var(--sans);">vnic_reg_write(IMS, ...) &mdash; re-arms the interrupt mask</text>
+        <text x="500" y="690" text-anchor="middle" style="font-size:13px; fill: var(--muted); font-family: var(--sans);">netif_start_queue() &mdash; ready for ndo_start_xmit</text>
+
+        <line x1="500" y1="740" x2="500" y2="782" style="stroke: var(--fn); stroke-width:1.6;" marker-end="url(#arr-fn)" />
+        <text x="500" y="768" text-anchor="middle" style="font-size:13.5px; fill: var(--muted); font-family: var(--sans);">interface UP &mdash; the round trip below now runs on demand, once per packet</text>
+
+        <g transform="translate(0, 800)">
+
+        <!-- START: trigger -->
+        <rect x="310" y="14" width="380" height="62" rx="8" style="fill: var(--trig-soft); stroke: var(--trig); stroke-width:1.4;" />
+        <text x="500" y="41" text-anchor="middle" class="svg-label" style="font-size:16px; font-weight:600; fill: var(--trig);">ping -c N 10.0.0.2</text>
+        <text x="500" y="62" text-anchor="middle" style="font-size:13px; fill: var(--muted); font-family: var(--sans);">network stack calls .ndo_start_xmit</text>
+
+        <line x1="500" y1="76" x2="500" y2="118" style="stroke: var(--trig); stroke-width:1.6;" marker-end="url(#arr-trig)" />
+
+        <!-- LANE: process context -->
+        <text x="20" y="114" class="svg-label" style="font-size:14.5px; fill: var(--muted); letter-spacing:0.06em;">PROCESS CONTEXT</text>
+        <line x1="20" y1="126" x2="980" y2="126" style="stroke: var(--line); stroke-width:1;" />
+
+        <rect x="220" y="150" width="560" height="106" rx="8" style="fill: var(--fn-soft); stroke: var(--fn); stroke-width:1.4;" />
+        <text x="500" y="180" text-anchor="middle" class="svg-label" style="font-size:17px; font-weight:600; fill: var(--fn);">vnic_tx()</text>
+        <text x="500" y="204" text-anchor="middle" style="font-size:14px; fill: var(--ink); font-family: var(--sans);">writes tx_ring-&gt;desc[ntu] = {addr, len}, DD=0</text>
+        <text x="500" y="224" text-anchor="middle" style="font-size:14px; fill: var(--ink); font-family: var(--sans);">vnic_reg_write(TDT, ntu) &mdash; the doorbell</text>
+        <text x="500" y="244" text-anchor="middle" style="font-size:13px; fill: var(--muted); font-family: var(--sans);">under tx_ring-&gt;lock</text>
+
+        <rect x="800" y="164" width="180" height="48" rx="7" style="fill: var(--api-soft); stroke: var(--api); stroke-width:1.2;" />
+        <text x="890" y="193" text-anchor="middle" class="svg-label" style="font-size:13px; fill: var(--api);">wake_up_interruptible()</text>
+        <line x1="780" y1="198" x2="796" y2="192" style="stroke: var(--api); stroke-width:1.4;" marker-end="url(#arr-api)" />
+
+        <line x1="500" y1="256" x2="500" y2="312" style="stroke: var(--fn); stroke-width:1.6;" marker-end="url(#arr-fn)" />
+        <text x="516" y="288" class="svg-label" style="font-size:13.5px; fill: var(--muted);">engine kthread wakes</text>
+
+        <!-- LANE: engine kthread -->
+        <text x="20" y="304" class="svg-label" style="font-size:14.5px; fill: var(--muted); letter-spacing:0.06em;">ENGINE KTHREAD</text>
+        <line x1="20" y1="316" x2="980" y2="316" style="stroke: var(--line); stroke-width:1;" />
+
+        <rect x="190" y="340" width="560" height="116" rx="8" style="fill: var(--fn-soft); stroke: var(--fn); stroke-width:1.4;" />
+        <text x="470" y="368" text-anchor="middle" class="svg-label" style="font-size:17px; font-weight:600; fill: var(--fn);">vnic_engine_run()</text>
+        <text x="470" y="392" text-anchor="middle" style="font-size:14px; fill: var(--ink); font-family: var(--sans);">walks [TDH,TDT): copies frame into next free RX slot</text>
+        <text x="470" y="412" text-anchor="middle" style="font-size:14px; fill: var(--ink); font-family: var(--sans);">always swaps Eth src/dst; IPv4 frames also get addr swap</text>
+        <text x="470" y="434" text-anchor="middle" style="font-size:13px; fill: var(--muted); font-family: var(--sans);">under rx_ring-&gt;lock, whole loop, wrapped in run_lock by the caller</text>
+
+        <rect x="190" y="468" width="560" height="52" rx="7" style="fill: none; stroke: var(--muted); stroke-width:1.2; stroke-dasharray: 4 3;" />
+        <text x="470" y="489" text-anchor="middle" style="font-size:13px; fill: var(--ink); font-family: var(--sans);">only remaining drop path: frame shorter than an Ethernet header &mdash;</text>
+        <text x="470" y="507" text-anchor="middle" style="font-size:13px; fill: var(--ink); font-family: var(--sans);">th advances, rxdrop++, rh is never touched (checked before rh, not after)</text>
+
+        <!-- decision diamond -->
+        <polygon points="890,346 966,394 890,442 814,394" style="fill: var(--surface); stroke: var(--muted); stroke-width:1.3;" />
+        <text x="890" y="390" text-anchor="middle" style="font-size:13px; fill: var(--ink); font-family: var(--sans);">rx ring</text>
+        <text x="890" y="406" text-anchor="middle" style="font-size:13px; fill: var(--ink); font-family: var(--sans);">full?</text>
+        <line x1="750" y1="394" x2="810" y2="394" style="stroke: var(--muted); stroke-width:1.3;" marker-end="url(#arr-muted)" />
+
+        <text x="890" y="470" text-anchor="middle" class="svg-label" style="font-size:13px; fill: var(--fn);">yes &rarr; ICS=RXEMPTY, break</text>
+        <text x="890" y="487" text-anchor="middle" style="font-size:12.5px; fill: var(--muted); font-family: var(--sans);">(engine stalls; RDT write later resumes it)</text>
+        <line x1="890" y1="442" x2="890" y2="454" style="stroke: var(--muted); stroke-width:1.3;" marker-end="url(#arr-muted)" />
+
+        <line x1="470" y1="520" x2="470" y2="562" style="stroke: var(--fn); stroke-width:1.6;" marker-end="url(#arr-fn)" />
+        <text x="486" y="546" class="svg-label" style="font-size:13px; fill: var(--fn);">no &rarr; ICS=TXDONE/RXAVAIL as progressed</text>
+        <text x="486" y="580" class="svg-label" style="font-size:13.5px; fill: var(--muted);">tasklet_schedule() &mdash; every pass, unconditionally</text>
+
+        <!-- LANE: tasklet softirq -->
+        <text x="20" y="602" class="svg-label" style="font-size:14.5px; fill: var(--muted); letter-spacing:0.06em;">TASKLET SOFTIRQ &mdash; simulated MSI</text>
+        <line x1="20" y1="614" x2="980" y2="614" style="stroke: var(--line); stroke-width:1;" />
+
+        <rect x="190" y="638" width="620" height="128" rx="8" style="fill: var(--fn-soft); stroke: var(--fn); stroke-width:1.4;" />
+        <text x="500" y="666" text-anchor="middle" class="svg-label" style="font-size:17px; font-weight:600; fill: var(--fn);">vnic_intr_tasklet()</text>
+        <text x="500" y="690" text-anchor="middle" style="font-size:14px; fill: var(--ink); font-family: var(--sans);">cause = ICR (read-to-clear); mask = IMS</text>
+        <text x="500" y="710" text-anchor="middle" style="font-size:14px; fill: var(--ink); font-family: var(--sans);">if cause &amp; mask &amp; ~ERR: napi_schedule_prep()</text>
+        <text x="500" y="730" text-anchor="middle" style="font-size:14px; fill: var(--ink); font-family: var(--sans);">then vnic_reg_write(IMC, ...) &mdash; close the mask</text>
+        <text x="500" y="750" text-anchor="middle" style="font-size:13px; fill: var(--muted); font-family: var(--sans);">then __napi_schedule() &middot; ICR/IMC under priv-&gt;lock</text>
+
+        <line x1="500" y1="766" x2="500" y2="820" style="stroke: var(--api); stroke-width:1.6;" marker-end="url(#arr-api)" />
+        <text x="516" y="796" class="svg-label" style="font-size:13.5px; fill: var(--muted);">NAPI core schedules the poll</text>
+
+        <!-- LANE: NAPI softirq -->
+        <text x="20" y="812" class="svg-label" style="font-size:14.5px; fill: var(--muted); letter-spacing:0.06em;">NAPI SOFTIRQ</text>
+        <line x1="20" y1="824" x2="980" y2="824" style="stroke: var(--line); stroke-width:1;" />
+
+        <rect x="320" y="848" width="360" height="62" rx="8" style="fill: var(--fn-soft); stroke: var(--fn); stroke-width:1.4;" />
+        <text x="500" y="875" text-anchor="middle" class="svg-label" style="font-size:17px; font-weight:600; fill: var(--fn);">vnic_poll()</text>
+        <text x="500" y="897" text-anchor="middle" style="font-size:13.5px; fill: var(--muted); font-family: var(--sans);">runs vnic_tx_poll(), then vnic_rx_poll()</text>
+
+        <line x1="410" y1="910" x2="260" y2="954" style="stroke: var(--fn); stroke-width:1.6;" marker-end="url(#arr-fn)" />
+        <line x1="590" y1="910" x2="740" y2="954" style="stroke: var(--fn); stroke-width:1.6;" marker-end="url(#arr-fn)" />
+
+        <rect x="60" y="956" width="400" height="106" rx="8" style="fill: var(--fn-soft); stroke: var(--fn); stroke-width:1.4;" />
+        <text x="260" y="984" text-anchor="middle" class="svg-label" style="font-size:16px; font-weight:600; fill: var(--fn);">vnic_tx_poll()</text>
+        <text x="260" y="1008" text-anchor="middle" style="font-size:13.5px; fill: var(--ink); font-family: var(--sans);">napi_consume_skb() on each completed desc</text>
+        <text x="260" y="1028" text-anchor="middle" style="font-size:13.5px; fill: var(--ink); font-family: var(--sans);">netif_wake_queue() if it had stopped</text>
+        <text x="260" y="1048" text-anchor="middle" style="font-size:12.5px; fill: var(--muted); font-family: var(--sans);">under tx_ring-&gt;lock</text>
+
+        <rect x="540" y="956" width="400" height="106" rx="8" style="fill: var(--fn-soft); stroke: var(--fn); stroke-width:1.4;" />
+        <text x="740" y="984" text-anchor="middle" class="svg-label" style="font-size:16px; font-weight:600; fill: var(--fn);">vnic_rx_poll()</text>
+        <text x="740" y="1008" text-anchor="middle" style="font-size:13.5px; fill: var(--ink); font-family: var(--sans);">napi_gro_receive() delivers skb up the stack</text>
+        <text x="740" y="1028" text-anchor="middle" style="font-size:13.5px; fill: var(--ink); font-family: var(--sans);">refills slot, vnic_reg_write(RDT, ntu)</text>
+        <text x="740" y="1048" text-anchor="middle" style="font-size:12.5px; fill: var(--muted); font-family: var(--sans);">under rx_ring-&gt;lock &middot; RDT also wakes a stalled engine</text>
+
+        <line x1="260" y1="1062" x2="470" y2="1110" style="stroke: var(--fn); stroke-width:1.6;" />
+        <line x1="740" y1="1062" x2="530" y2="1110" style="stroke: var(--fn); stroke-width:1.6;" marker-end="url(#arr-fn)" />
+
+        <rect x="320" y="1112" width="360" height="62" rx="8" style="fill: var(--api-soft); stroke: var(--api); stroke-width:1.4;" />
+        <text x="500" y="1139" text-anchor="middle" class="svg-label" style="font-size:15px; font-weight:600; fill: var(--api);">napi_complete_done()</text>
+        <text x="500" y="1161" text-anchor="middle" style="font-size:13px; fill: var(--ink); font-family: var(--sans);">only if work_done &lt; budget &mdash; else NAPI re-polls itself</text>
+
+        <line x1="500" y1="1174" x2="500" y2="1218" style="stroke: var(--fn); stroke-width:1.6;" marker-end="url(#arr-fn)" />
+        <text x="516" y="1200" class="svg-label" style="font-size:13.5px; fill: var(--muted);">returns true &rarr; reopen the mask</text>
+
+        <rect x="300" y="1220" width="400" height="62" rx="8" style="fill: var(--fn-soft); stroke: var(--fn); stroke-width:1.4;" />
+        <text x="500" y="1247" text-anchor="middle" class="svg-label" style="font-size:15px; font-weight:600; fill: var(--fn);">vnic_reg_write(IMS, ...)</text>
+        <text x="500" y="1269" text-anchor="middle" style="font-size:13px; fill: var(--ink); font-family: var(--sans);">TXDONE | RXAVAIL | RXEMPTY reopened &middot; ready for the next cause</text>
+
+        <line x1="500" y1="1282" x2="500" y2="1326" style="stroke: var(--trig); stroke-width:1.6;" marker-end="url(#arr-trig)" />
+
+        <!-- END: back to trigger -->
+        <rect x="310" y="1328" width="380" height="62" rx="8" style="fill: var(--trig-soft); stroke: var(--trig); stroke-width:1.4;" />
+        <text x="500" y="1355" text-anchor="middle" class="svg-label" style="font-size:16px; font-weight:600; fill: var(--trig);">delivered to the network stack</text>
+        <text x="500" y="1376" text-anchor="middle" style="font-size:13px; fill: var(--muted); font-family: var(--sans);">ping sees its reply</text>
+
+        <!-- footnote -->
+        <line x1="20" y1="1408" x2="980" y2="1408" style="stroke: var(--line); stroke-width:1;" />
+        <text x="20" y="1428" style="font-size:13.5px; fill: var(--muted); font-family: var(--sans);">Four hand-offs, four contexts. Before Phase 6, a non-IPv4 frame (ARP, IPv6 ND) was dropped here instead of looped back —</text>
+        <text x="20" y="1446" style="font-size:13.5px; fill: var(--muted); font-family: var(--sans);">that drop-after-copy path is what caused the skb_over_panic; the only drop left now happens before rh is ever touched.</text>
+
+        </g>
+
+        <!-- ============ LIFECYCLE: INTERFACE DOWN ============ -->
+        <rect x="290" y="2286" width="420" height="62" rx="8" style="fill: var(--trig-soft); stroke: var(--trig); stroke-width:1.4;" />
+        <text x="500" y="2313" text-anchor="middle" class="svg-label" style="font-size:16px; font-weight:600; fill: var(--trig);">sudo ip link set vnic_loop0 down</text>
+        <text x="500" y="2334" text-anchor="middle" style="font-size:13px; fill: var(--muted); font-family: var(--sans);">kernel calls .ndo_stop</text>
+
+        <line x1="500" y1="2348" x2="500" y2="2390" style="stroke: var(--trig); stroke-width:1.6;" marker-end="url(#arr-trig)" />
+
+        <text x="20" y="2386" class="svg-label" style="font-size:14.5px; fill: var(--muted); letter-spacing:0.06em;">INTERFACE DOWN &mdash; process context, RTNL (ndo_stop)</text>
+        <line x1="20" y1="2398" x2="980" y2="2398" style="stroke: var(--line); stroke-width:1;" />
+
+        <rect x="190" y="2422" width="620" height="200" rx="8" style="fill: var(--fn-soft); stroke: var(--fn); stroke-width:1.4;" />
+        <text x="500" y="2450" text-anchor="middle" class="svg-label" style="font-size:17px; font-weight:600; fill: var(--fn);">vnic_release()</text>
+        <text x="500" y="2472" text-anchor="middle" style="font-size:14px; fill: var(--ink); font-family: var(--sans);">netif_tx_disable() &mdash; stops queue, waits out an in-flight vnic_tx()</text>
+        <text x="500" y="2492" text-anchor="middle" style="font-size:14px; fill: var(--ink); font-family: var(--sans);">napi_disable() &mdash; waits out vnic_tx_poll()/vnic_rx_poll()</text>
+        <text x="500" y="2512" text-anchor="middle" style="font-size:14px; fill: var(--ink); font-family: var(--sans);">tasklet_disable(); run_lock quiesce waits out vnic_engine_run()</text>
+        <text x="500" y="2532" text-anchor="middle" style="font-size:14px; fill: var(--ink); font-family: var(--sans);">vnic_reg_write(IMC, ...) &mdash; masks every cause off</text>
+        <text x="500" y="2552" text-anchor="middle" style="font-size:13px; fill: var(--muted); font-family: var(--sans);">vnic_tx_drain() + vnic_rx_drain() &mdash; free buffers, reset rings</text>
+
+        <line x1="500" y1="2622" x2="500" y2="2664" style="stroke: var(--fn); stroke-width:1.6;" marker-end="url(#arr-fn)" />
+        <text x="500" y="2650" text-anchor="middle" style="font-size:13.5px; fill: var(--muted); font-family: var(--sans);">rings emptied, TDH/TDT/RDH/RDT reset to 0 &mdash; engine idle again</text>
+
+        <!-- ============ LIFECYCLE: MODULE UNLOAD ============ -->
+        <rect x="290" y="2696" width="420" height="62" rx="8" style="fill: var(--trig-soft); stroke: var(--trig); stroke-width:1.4;" />
+        <text x="500" y="2723" text-anchor="middle" class="svg-label" style="font-size:16px; font-weight:600; fill: var(--trig);">sudo rmmod vnic-l1</text>
+        <text x="500" y="2744" text-anchor="middle" style="font-size:13px; fill: var(--muted); font-family: var(--sans);">module_exit(vnic_cleanup)</text>
+
+        <line x1="500" y1="2758" x2="500" y2="2800" style="stroke: var(--trig); stroke-width:1.6;" marker-end="url(#arr-trig)" />
+
+        <text x="20" y="2796" class="svg-label" style="font-size:14.5px; fill: var(--muted); letter-spacing:0.06em;">MODULE UNLOAD &mdash; process context (rmmod)</text>
+        <line x1="20" y1="2808" x2="980" y2="2808" style="stroke: var(--line); stroke-width:1;" />
+
+        <rect x="190" y="2832" width="620" height="200" rx="8" style="fill: var(--fn-soft); stroke: var(--fn); stroke-width:1.4;" />
+        <text x="500" y="2860" text-anchor="middle" class="svg-label" style="font-size:17px; font-weight:600; fill: var(--fn);">vnic_cleanup()</text>
+        <text x="500" y="2882" text-anchor="middle" style="font-size:14px; fill: var(--ink); font-family: var(--sans);">unregister_netdev() &mdash; calls vnic_release() first if still up</text>
+        <text x="500" y="2902" text-anchor="middle" style="font-size:14px; fill: var(--ink); font-family: var(--sans);">kthread_stop(priv-&gt;engine) &mdash; wakes it, thread exits its loop</text>
+        <text x="500" y="2922" text-anchor="middle" style="font-size:14px; fill: var(--ink); font-family: var(--sans);">tasklet_kill() &mdash; waits out any pending tasklet instance</text>
+        <text x="500" y="2942" text-anchor="middle" style="font-size:14px; fill: var(--ink); font-family: var(--sans);">vnic_ring_free() x2 &mdash; frees desc[]/bufs[] arrays</text>
+        <text x="500" y="2962" text-anchor="middle" style="font-size:13px; fill: var(--muted); font-family: var(--sans);">free_netdev() &mdash; also runs netif_napi_del()</text>
+
+        <line x1="500" y1="3032" x2="500" y2="3074" style="stroke: var(--trig); stroke-width:1.6;" marker-end="url(#arr-trig)" />
+        <text x="500" y="3060" text-anchor="middle" style="font-size:13.5px; fill: var(--muted); font-family: var(--sans);">module and netdev fully torn down</text>
+
+        <rect x="290" y="3098" width="420" height="62" rx="8" style="fill: var(--trig-soft); stroke: var(--trig); stroke-width:1.4;" />
+        <text x="500" y="3125" text-anchor="middle" class="svg-label" style="font-size:16px; font-weight:600; fill: var(--trig);">vnic-l1 unloaded</text>
+        <text x="500" y="3146" text-anchor="middle" style="font-size:13px; fill: var(--muted); font-family: var(--sans);">clean slate &mdash; ready for the next insmod</text>
+      </svg>
+    </figure>
+    <figcaption>
+      Boxes are real function names traced from the current source, not paraphrased.
+      <span class="sw fn" style="border-radius:3px; width:11px; height:11px; display:inline-block; margin:0 4px -1px;"></span>vnic-l1's
+      own functions carry the sequence; <span class="sw api" style="border-radius:3px; width:11px; height:11px; display:inline-block; margin:0 4px -1px;"></span>kernel
+      APIs are where vnic-l1 hands control to the network core; <span class="sw trig" style="border-radius:3px; width:11px; height:11px; display:inline-block; margin:0 4px -1px;"></span>trigger
+      boxes are what a human or the kernel core does from outside the driver — <code>insmod</code>,
+      <code>ip link</code>, <code>rmmod</code>, or a network-stack call in. The middle band (module
+      load through interface up, then interface down through module unload) happens once per
+      device lifetime; only the TX/RX round trip in between repeats, once per packet, for as long
+      as the interface stays up. The dashed callout under <code>vnic_engine_run()</code> is the one
+      drop path left after Phase 6 — checked before the RX slot is touched, so there's no
+      copied-then-discarded state to leave behind. The dashed line at the decision diamond is the
+      rare path — everything else is what a normal ping round trip takes every time.
+    </figcaption>
+    <div class="refs">
+      <span>vnic_init_module — vnic-l1.c:700</span>
+      <span>vnic_open — vnic-l1.c:182</span>
+      <span>vnic_tx — vnic-l1.c:571</span>
+      <span>vnic_engine_run — vnic-l1.c:438</span>
+      <span>vnic_intr_tasklet — vnic-l1.c:59</span>
+      <span>vnic_poll — vnic-l1.c:404</span>
+      <span>vnic_tx_poll — vnic-l1.c:226</span>
+      <span>vnic_rx_poll — vnic-l1.c:354</span>
+      <span>vnic_release — vnic-l1.c:203</span>
+      <span>vnic_cleanup — vnic-l1.c:679</span>
+    </div>
+  </section>
+
+</div>
+
+
+</body>
+</html>
