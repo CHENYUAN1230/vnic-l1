@@ -10,6 +10,7 @@
 #include <linux/errno.h>  /* error codes */
 #include <linux/types.h>  /* size_t */
 #include <linux/interrupt.h> /* mark_bh */
+#include <linux/mutex.h>
 
 #include <linux/in.h>
 #include <linux/netdevice.h>   /* struct device, and other headers */
@@ -37,11 +38,12 @@ static void vnic_ring_free(struct vnic_ring *ring);
 static int vnic_ring_alloc(struct vnic_ring *ring, u32 count);
 static int vnic_open(struct net_device *dev);
 static int vnic_release(struct net_device *dev);
-static void vnic_tx_clean(struct vnic_priv *priv, int budget);
+static void vnic_tx_poll(struct vnic_priv *priv, int budget);
+static int vnic_tx_drain(struct vnic_priv *priv);
 static int vnic_rx_buf_alloc(struct vnic_priv *priv, struct vnic_ring *rx_ring, u32 idx);
 static int vnic_rx_post(struct vnic_priv *priv);
 static int vnic_rx_drain(struct vnic_priv *priv);
-static int vnic_rx(struct vnic_priv *priv, int budget);
+static int vnic_rx_poll(struct vnic_priv *priv, int budget);
 static int vnic_poll(struct napi_struct *napi, int budget);
 static void vnic_engine_run(struct vnic_priv *priv);
 static int vnic_engine_thread(void *data);
@@ -202,11 +204,17 @@ static int vnic_release(struct net_device *dev)
 {
 	struct vnic_priv *priv = netdev_priv(dev);
 
-	netif_stop_queue(dev); /* can't transmit any more */
+	netif_tx_disable(dev); /* stop the queue and wait out any in-flight vnic_tx() */
 	PDEBUG("vnic_release: closing, draining rx ring\n");
-	napi_disable(&priv->napi); // wait out any in-flight vnic_rx() before draining the ring
+	napi_disable(&priv->napi); // wait out any in-flight vnic_rx_poll() before draining the ring
 	tasklet_disable(&priv->intr_tasklet);
+	/* At this point nothing can ring TDT/RDT again (TX disabled, NAPI disabled), so
+	 * this quiesce only has to wait out a run already in progress - no separate
+	 * enable flag needed to block a future one. */
+	mutex_lock(&priv->run_lock);
+	mutex_unlock(&priv->run_lock);
 	vnic_reg_write(priv, VN_REG_IMC, VN_INT_TXDONE | VN_INT_RXAVAIL | VN_INT_RXEMPTY | VN_INT_ERR); // no poll left to re-arm IMS
+	vnic_tx_drain(priv);
 	vnic_rx_drain(priv);
 
 	return 0;
@@ -215,7 +223,7 @@ static int vnic_release(struct net_device *dev)
 /*
  * clean tx ring, return the skb's memory
  */
-static void vnic_tx_clean(struct vnic_priv *priv, int budget)
+static void vnic_tx_poll(struct vnic_priv *priv, int budget)
 {
 	struct vnic_ring *tx_ring = &priv->tx_ring;
 
@@ -231,11 +239,40 @@ static void vnic_tx_clean(struct vnic_priv *priv, int budget)
 		tx_ring->next_to_clean = (tx_ring->next_to_clean + 1) % tx_ring->count;
 	}
 	if (netif_queue_stopped(priv->dev) && (tx_ring->next_to_use + 1) % tx_ring->count != tx_ring->next_to_clean) {
-		PDEBUG("vnic_tx_clean: waking queue, next_to_use=%u next_to_clean=%u\n", tx_ring->next_to_use, tx_ring->next_to_clean);
+		PDEBUG("vnic_tx_poll: waking queue, next_to_use=%u next_to_clean=%u\n", tx_ring->next_to_use, tx_ring->next_to_clean);
 		netif_wake_queue(priv->dev);
 	}
 	spin_unlock(&tx_ring->lock);
 
+}
+
+/*
+ * Unconditional sweep of every TX slot, called only at close - mirrors
+ * vnic_rx_drain(). Unlike vnic_tx_poll(), this does not check the DD bit:
+ * any posted-but-not-yet-completed skb still gets freed here.
+ */
+static int vnic_tx_drain(struct vnic_priv *priv)
+{
+	struct vnic_ring *tx_ring = &priv->tx_ring;
+	u32 i;
+	u32 drained = 0;
+
+	spin_lock_bh(&tx_ring->lock); // same reason as vnic_rx_drain()
+	for (i = 0; i < tx_ring->count; i++) { // sweep all slots directly, not via next_to_use/next_to_clean
+		if (tx_ring->bufs[i]) {
+			dev_kfree_skb(tx_ring->bufs[i]);
+			tx_ring->bufs[i] = NULL;
+			drained++;
+		}
+		WRITE_ONCE(tx_ring->desc[i].status, 0); // clear stale DD bit before reopen
+	}
+	tx_ring->next_to_use = 0;
+	tx_ring->next_to_clean = 0;
+	priv->regs[VN_REG_TDH / 4] = 0; // resync register cursor with software cursor before reopen
+	priv->regs[VN_REG_TDT / 4] = 0; // direct write: no doorbell needed at close
+	spin_unlock_bh(&tx_ring->lock);
+	PDEBUG("vnic_tx_drain: freed %u tx buffers\n", drained);
+	return 0;
 }
 
 
@@ -299,7 +336,7 @@ static int vnic_rx_drain(struct vnic_priv *priv)
 			rx_ring->bufs[i] = NULL;
 			drained++;
 		}
-		rx_ring->desc[i].status = 0; // clear stale DD bit before reopen
+		WRITE_ONCE(rx_ring->desc[i].status, 0); // clear stale DD bit before reopen
 	}
 	rx_ring->next_to_use = 0;
 	rx_ring->next_to_clean = 0;
@@ -314,7 +351,7 @@ static int vnic_rx_drain(struct vnic_priv *priv)
  * fresh skb before handing it back to the device. RDT is written once at the
  * end, which also wakes the engine if it was stalled on a full ring.
  */
-static int vnic_rx(struct vnic_priv *priv, int budget)
+static int vnic_rx_poll(struct vnic_priv *priv, int budget)
 {
 	struct vnic_ring *rx_ring = &priv->rx_ring;
 	struct sk_buff *skb;
@@ -331,7 +368,8 @@ static int vnic_rx(struct vnic_priv *priv, int budget)
 		dma_rmb(); // pairs with wmb() in vnic_engine_run() before it sets DD
 
 		skb = rx_ring->bufs[ntc];
-		rx_ring->bufs[ntc] = NULL; 
+		rx_ring->bufs[ntc] = NULL;
+		WRITE_ONCE(rx_ring->desc[ntc].status, 0); // clear DD now, don't rely on the refill loop below catching up
 
 		skb->dev = priv->dev;
 		skb->protocol = eth_type_trans(skb, priv->dev);
@@ -339,10 +377,8 @@ static int vnic_rx(struct vnic_priv *priv, int budget)
 		ntc = (ntc + 1) % rx_ring->count;
 
 		while((ntu + 1) % rx_ring->count != ntc){ // catch up on refills that fell behind or previously failed
-			if (vnic_rx_buf_alloc(priv, rx_ring, ntu)) {
-				vnic_reg_write(priv, VN_REG_ICS, VN_INT_ERR);
+			if (vnic_rx_buf_alloc(priv, rx_ring, ntu))
 				break; // OOM, already logged; retry next round
-			}
 			dma_wmb(); // addr/bufs must be visible before clearing DD
 			WRITE_ONCE(rx_ring->desc[ntu].status, 0);
 			ntu = (ntu + 1) % rx_ring->count;
@@ -353,7 +389,7 @@ static int vnic_rx(struct vnic_priv *priv, int budget)
 	rx_ring->next_to_clean = ntc;
 
 	if(skb_done){
-		PDEBUG("vnic_rx: delivered %d/%d (budget), next_to_clean=%u, next_to_use=%u\n", skb_done, budget, ntc, ntu);
+		PDEBUG("vnic_rx_poll: delivered %d/%d (budget), next_to_clean=%u, next_to_use=%u\n", skb_done, budget, ntc, ntu);
 		vnic_reg_write(priv, VN_REG_RDT, ntu); // everything before ntu has already been refilled
 	}
 	spin_unlock(&rx_ring->lock);
@@ -370,8 +406,8 @@ static int vnic_poll(struct napi_struct *napi, int budget)
 	struct vnic_priv *priv = container_of(napi, struct vnic_priv, napi);
 	int work_done;
 
-	vnic_tx_clean(priv, budget);
-	work_done = vnic_rx(priv, budget);
+	vnic_tx_poll(priv, budget);
+	work_done = vnic_rx_poll(priv, budget);
 	if(work_done < budget){
 		if(napi_complete_done(napi, work_done))
 			vnic_reg_write(priv, VN_REG_IMS, VN_INT_TXDONE | VN_INT_RXAVAIL | VN_INT_RXEMPTY);
@@ -403,8 +439,7 @@ static void vnic_engine_run(struct vnic_priv *priv)
 {
 	// tx ring
 	struct vnic_ring *tx_ring = &priv->tx_ring;
-	u32 th = vnic_reg_read(priv, VN_REG_TDH);
-	u32 tt = vnic_reg_read(priv, VN_REG_TDT);
+	u32 th, tt; // read under the lock below
 	u32 txp = vnic_reg_read(priv, VN_REG_STAT_TXPKTS);
 	u32 txb = vnic_reg_read(priv, VN_REG_STAT_TXBYTES);
 
@@ -414,10 +449,14 @@ static void vnic_engine_run(struct vnic_priv *priv)
 	u32 rxp = vnic_reg_read(priv, VN_REG_STAT_RXPKTS);
 	u32 rxb = vnic_reg_read(priv, VN_REG_STAT_RXBYTES);
 	u32 rxdrop = vnic_reg_read(priv, VN_REG_STAT_RXDROP);
-	u32 th_start = th;
-	u32 rh_start;
+	u32 th_start, rh_start;
 
-	spin_lock_bh(&rx_ring->lock); // mutually excludes this whole section from vnic_rx_drain()
+	spin_lock_bh(&tx_ring->lock); // outer: mutually excludes this whole section from vnic_tx_drain();
+	th = vnic_reg_read(priv, VN_REG_TDH);           // read under the lock - a stale th/tt read before the
+	tt = vnic_reg_read(priv, VN_REG_TDT);           // lock could still reference a slot vnic_tx_drain() just freed
+	th_start = th;
+
+	spin_lock_bh(&rx_ring->lock); // inner: mutually excludes this whole section from vnic_rx_drain()
 	rh = vnic_reg_read(priv, VN_REG_RDH);
 	rt = vnic_reg_read(priv, VN_REG_RDT);
 	rh_start = rh;
@@ -427,7 +466,7 @@ static void vnic_engine_run(struct vnic_priv *priv)
 			vnic_reg_write(priv, VN_REG_ICS, VN_INT_RXEMPTY);
 			break;
 		}
-		dma_rmb(); // pairs with wmb() in vnic_rx() before it clears DD
+		dma_rmb(); // pairs with wmb() in vnic_rx_poll() before it clears DD
 
 		// rx ring
 		memcpy(rx_ring->bufs[rh]->data, tx_ring->bufs[th]->data, tx_ring->bufs[th]->len);
@@ -445,7 +484,7 @@ static void vnic_engine_run(struct vnic_priv *priv)
 			rh = (rh + 1) % rx_ring->count;
 		}
 		// tx ring
-		dma_wmb(); // pairs with rmb() in vnic_tx_clean()
+		dma_wmb(); // pairs with rmb() in vnic_tx_poll()
 		WRITE_ONCE(tx_ring->desc[th].status, tx_ring->desc[th].status | VN_DESC_DD);
 
 		txp ++;
@@ -464,12 +503,12 @@ static void vnic_engine_run(struct vnic_priv *priv)
 	}
 	if (rh != rh_start)
 		vnic_reg_write(priv, VN_REG_ICS, VN_INT_RXAVAIL);
-	
-	
-	// tx ring (no lock needed - TDH/TDT are never touched by close)
+
+	// tx ring
 	vnic_reg_write(priv, VN_REG_TDH, th);
 	vnic_reg_write(priv, VN_REG_STAT_TXPKTS, txp);
 	vnic_reg_write(priv, VN_REG_STAT_TXBYTES, txb);
+	spin_unlock_bh(&tx_ring->lock);
 	tasklet_schedule(&priv->intr_tasklet); // switch napi_schedule by using tasklet_schedule
 }
 
@@ -481,7 +520,9 @@ static int vnic_engine_thread(void *data)
 		priv->doorbell = false;
 		if(kthread_should_stop())
 			break;
+		mutex_lock(&priv->run_lock); // lets vnic_release()'s quiesce wait out an in-progress run
 		vnic_engine_run(priv);  // do real thing
+		mutex_unlock(&priv->run_lock);
 	}
 	return 0;
 }
@@ -541,7 +582,7 @@ static int vnic_tx(struct sk_buff *skb, struct net_device *dev)
 	
 
 	
-	spin_lock_bh(&tx_ring->lock); // guards against vnic_tx_clean() running in softirq context
+	spin_lock_bh(&tx_ring->lock); // guards against vnic_tx_poll() running in softirq context
 	if((tx_ring->next_to_use + 1) % tx_ring->count == tx_ring->next_to_clean){ // one spot reserved for full vs. empty
 		PDEBUG("vnic_tx: ring full, next_to_use=%u next_to_clean=%u, stopping queue\n", tx_ring->next_to_use, tx_ring->next_to_clean);
 		netif_stop_queue(dev);
@@ -605,6 +646,13 @@ static void vnic_get_stats64(struct net_device *dev, struct rtnl_link_stats64 *s
  */
 static int vnic_change_mtu(struct net_device *dev, int new_mtu)
 {
+	struct vnic_priv *priv = netdev_priv(dev);
+	if(netif_running(dev))
+		return -EBUSY;
+
+	dev->mtu = new_mtu;
+	priv->rx_buf_size = dev->mtu + VN_FRAME_OVERHEAD;
+
 	return 0; /* success */
 }
 
@@ -678,6 +726,7 @@ static int vnic_init_module(void)
 	tasklet_disable(&priv->intr_tasklet); // disable first, enabled during open()
 
 	spin_lock_init(&priv->lock);
+	mutex_init(&priv->run_lock);
 	/* fill regs[] */
 	vnic_reg_write(priv, VN_REG_ID, VN_ID_MAGIC);
 	vnic_reg_write(priv, VN_REG_VERSION, VN_VERSION_1_0);
@@ -722,7 +771,7 @@ static int vnic_init_module(void)
 	vnic_reg_write(priv, VN_REG_RDBAH, upper_32_bits(rx_base));
 	vnic_reg_write(priv, VN_REG_RDLEN, priv->rx_ring.count * sizeof(struct vn_desc));
 	vnic_reg_write(priv, VN_REG_RDH, priv->rx_ring.next_to_clean);
-	vnic_reg_write(priv, VN_REG_RDT, priv->rx_ring.next_to_use); // write directly (not via vnic_reg_write) so this doesn't ring the doorbell
+	priv->regs[VN_REG_RDT / 4] = priv->rx_ring.next_to_use; // write directly (not via vnic_reg_write) so this doesn't ring the doorbell
 	
 
 

@@ -37,10 +37,12 @@ completion-signalling working flow correctly before ever touching real hardware 
   current `IMS` mask, and calls `napi_schedule()` only if a TX/RX-relevant cause is both set and
   unmasked. Closes `IMS` (via `IMC`) the moment NAPI is scheduled so a poll already in flight isn't
   redundantly re-woken; `vnic_poll` reopens it once there's genuinely no more work.
-- **`vnic_poll` / `vnic_tx_clean` / `vnic_rx`** — the NAPI poll callback drains completed TX
+- **`vnic_poll` / `vnic_tx_poll` / `vnic_rx_poll`** — the NAPI poll callback drains completed TX
   descriptors (freeing the `sk_buff`, waking the queue if it had been stopped for backpressure) and
   delivers completed RX descriptors up the stack via `napi_gro_receive()`, refilling each slot with
-  a fresh `sk_buff` before handing it back to the engine.
+  a fresh `sk_buff` before handing it back to the engine. Their `_drain` counterparts
+  (`vnic_tx_drain`/`vnic_rx_drain`) do the same job unconditionally at close, ignoring the `DD` bit
+  entirely, so nothing posted-but-incomplete is ever left unreclaimed.
 
 The register map and descriptor layout (`include/vnic_regs.h`) are written the way a real NIC's
 datasheet would define them — offsets, RO/RW/RC access rules, and a compile-time size check on
@@ -60,15 +62,23 @@ scope here for now).
 | 2 | TX descriptor ring, `ndo_start_xmit`, engine kthread, NAPI-driven TX reclaim, ring-full backpressure | Done |
 | 3 | RX ring (pre-posted skbs), engine loopback (MAC/IP swap), NAPI-driven RX delivery | Done |
 | 4 | Simulated MSI via `ICR`/`ICS`/`IMS`/`IMC` + tasklet, replacing the direct `napi_schedule()` shortcut | Done |
-| 5 | Concurrency/edge/lifecycle hardening - register-file locking, error-path cause reporting, MTU edge cases; KASAN/lockdep/kmemleak acceptance pass | Planned |
+| 5 | Concurrency/edge/lifecycle hardening - register-file locking, error-path cause reporting, MTU edge cases; KASAN-adjacent acceptance pass | Done* |
 | 6 | TCP/UDP functional verification (e.g. `iperf`) over the loopback path | Planned |
 | 7 | Stress + profiling across packet sizes, throughput/latency characterization | Planned |
 
+\* Phase 5's acceptance pass is Stage 0 only (`slub_debug`/`page_poison` boot params - see
+[`Phase5_test.md`](Phase5_test.md)). Stage 1 (a from-source kernel built with KASAN + lockdep +
+kmemleak) is deliberately deferred, not forgotten - revisit if a future session needs stronger
+evidence than Stage 0 plus manual code-trace can provide.
+
 See [`Phase1_test.md`](Phase1_test.md), [`Phase2_test.md`](Phase2_test.md),
-[`Phase3_test.md`](Phase3_test.md) and [`Phase4_test.md`](Phase4_test.md) for the test logs and bugs
-caught at each phase: a heap buffer overflow and a soft-lockup infinite loop in Phase 2; an RX
-skb-length bug and an RX-ring off-by-one NULL deref in Phase 3 (both found by flood-testing past ring
-capacity); an uninitialized-variable bug caught at compile time in Phase 4.
+[`Phase3_test.md`](Phase3_test.md), [`Phase4_test.md`](Phase4_test.md) and
+[`Phase5_test.md`](Phase5_test.md) for the test logs and bugs caught at each phase: a heap buffer
+overflow and a soft-lockup infinite loop in Phase 2; an RX skb-length bug and an RX-ring off-by-one
+NULL deref in Phase 3 (both found by flood-testing past ring capacity); an uninitialized-variable bug
+caught at compile time in Phase 4; a TX skb leak on close, a missing `tx_ring` lock in the engine
+kthread, and a `netif_stop_queue()` vs `netif_tx_disable()` gap that could let a close race an
+in-flight transmit, all found via code audit in Phase 5.
 
 ## Building and loading
 
@@ -106,6 +116,7 @@ Phase1_test.md           Phase 1 test log
 Phase2_test.md           Phase 2 test log
 Phase3_test.md           Phase 3 test log
 Phase4_test.md           Phase 4 test log
+Phase5_test.md           Phase 5 test log
 ```
 
 ## License
