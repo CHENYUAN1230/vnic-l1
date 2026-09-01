@@ -47,7 +47,7 @@ static int vnic_rx_poll(struct vnic_priv *priv, int budget);
 static int vnic_poll(struct napi_struct *napi, int budget);
 static void vnic_engine_run(struct vnic_priv *priv);
 static int vnic_engine_thread(void *data);
-static int vnic_tx_flip_addr(struct sk_buff *skb);
+static void vnic_tx_flip_addr(struct sk_buff *skb);
 static int vnic_tx(struct sk_buff *skb, struct net_device *dev);
 static void vnic_get_stats64(struct net_device *dev, struct rtnl_link_stats64 *stats);
 static int vnic_change_mtu(struct net_device *dev, int new_mtu);
@@ -439,7 +439,8 @@ static void vnic_engine_run(struct vnic_priv *priv)
 {
 	// tx ring
 	struct vnic_ring *tx_ring = &priv->tx_ring;
-	u32 th, tt; // read under the lock below
+	u32 th = vnic_reg_read(priv, VN_REG_TDH);
+	u32 tt = vnic_reg_read(priv, VN_REG_TDT);
 	u32 txp = vnic_reg_read(priv, VN_REG_STAT_TXPKTS);
 	u32 txb = vnic_reg_read(priv, VN_REG_STAT_TXBYTES);
 
@@ -449,14 +450,15 @@ static void vnic_engine_run(struct vnic_priv *priv)
 	u32 rxp = vnic_reg_read(priv, VN_REG_STAT_RXPKTS);
 	u32 rxb = vnic_reg_read(priv, VN_REG_STAT_RXBYTES);
 	u32 rxdrop = vnic_reg_read(priv, VN_REG_STAT_RXDROP);
-	u32 th_start, rh_start;
+	u32 th_start = th;
+	u32 rh_start;
 
-	spin_lock_bh(&tx_ring->lock); // outer: mutually excludes this whole section from vnic_tx_drain();
-	th = vnic_reg_read(priv, VN_REG_TDH);           // read under the lock - a stale th/tt read before the
-	tt = vnic_reg_read(priv, VN_REG_TDT);           // lock could still reference a slot vnic_tx_drain() just freed
-	th_start = th;
-
-	spin_lock_bh(&rx_ring->lock); // inner: mutually excludes this whole section from vnic_rx_drain()
+	/* No tx_ring->lock here: that lock only serialises vnic_tx() against
+	 * vnic_tx_poll() (driver-side producer/consumer), not the engine, which
+	 * plays "the device" and is only ever excluded from tx_ring by the
+	 * run_lock quiesce in vnic_release() - see the driving conversation.
+	 * Individual descriptor handoff is lock-free: DD bit + dma_wmb()/dma_rmb(). */
+	spin_lock_bh(&rx_ring->lock); // mutually excludes this whole section from vnic_rx_drain()
 	rh = vnic_reg_read(priv, VN_REG_RDH);
 	rt = vnic_reg_read(priv, VN_REG_RDT);
 	rh_start = rh;
@@ -468,14 +470,18 @@ static void vnic_engine_run(struct vnic_priv *priv)
 		}
 		dma_rmb(); // pairs with wmb() in vnic_rx_poll() before it clears DD
 
-		// rx ring
-		memcpy(rx_ring->bufs[rh]->data, tx_ring->bufs[th]->data, tx_ring->bufs[th]->len);
-		skb_put(rx_ring->bufs[rh], tx_ring->bufs[th]->len); // mark the copied bytes valid
-		if(vnic_tx_flip_addr(rx_ring->bufs[rh])){
-			PDEBUG("vnic_engine_run: loopback dropped frame at th=%u\n", th);
+		// rx ring - frames too short to even hold an Ethernet header can't be
+		// looped back at all; skip rh entirely rather than touching it and
+		// deciding afterward (that used to leave skb_put() residue behind on
+		// a slot that never advanced - see the driving conversation)
+		if (tx_ring->bufs[th]->len < sizeof(struct ethhdr)) {
+			PDEBUG("vnic_engine_run: loopback dropped frame at th=%u (len=%u too short)\n", th, tx_ring->bufs[th]->len);
 			rxdrop++;
 		}
 		else{
+			memcpy(rx_ring->bufs[rh]->data, tx_ring->bufs[th]->data, tx_ring->bufs[th]->len);
+			skb_put(rx_ring->bufs[rh], tx_ring->bufs[th]->len); // mark the copied bytes valid
+			vnic_tx_flip_addr(rx_ring->bufs[rh]);
 			rx_ring->desc[rh].len = tx_ring->desc[th].len;
 			rxp ++;
 			rxb += rx_ring->desc[rh].len;
@@ -504,11 +510,11 @@ static void vnic_engine_run(struct vnic_priv *priv)
 	if (rh != rh_start)
 		vnic_reg_write(priv, VN_REG_ICS, VN_INT_RXAVAIL);
 
-	// tx ring
+	// tx ring (no lock needed - see the note above; run_lock is the only thing
+	// that has to exclude vnic_tx_drain())
 	vnic_reg_write(priv, VN_REG_TDH, th);
 	vnic_reg_write(priv, VN_REG_STAT_TXPKTS, txp);
 	vnic_reg_write(priv, VN_REG_STAT_TXBYTES, txb);
-	spin_unlock_bh(&tx_ring->lock);
 	tasklet_schedule(&priv->intr_tasklet); // switch napi_schedule by using tasklet_schedule
 }
 
@@ -529,41 +535,32 @@ static int vnic_engine_thread(void *data)
 
 /*
  * Loopback header rewrite: swap the Ethernet src/dst (so eth_type_trans()
- * later classifies the frame as PACKET_HOST) and, for IPv4, swap src/dst
- * addresses. Checksums stay valid since swapping doesn't change the sum.
+ * later classifies the frame as PACKET_HOST) and, for IPv4, additionally
+ * swap src/dst IP addresses. Non-IPv4 frames (ARP, IPv6 ND, ...) still get
+ * the MAC swap and are kept as-is - only the IP-specific step is
+ * conditional, so there is no drop path here at all. Checksums stay valid
+ * since swapping only reorders fields already inside the checksummed
+ * region. Caller guarantees skb->len >= sizeof(struct ethhdr) before this
+ * is called - see the size check in vnic_engine_run().
  */
-static int vnic_tx_flip_addr(struct sk_buff *skb)
+static void vnic_tx_flip_addr(struct sk_buff *skb)
 {
-	struct ethhdr *eth;
+	struct ethhdr *eth = (struct ethhdr *)skb->data;
 	u8 eth_tmp[ETH_ALEN]; // temp mac address
-	u32 ip_tmp;
-	struct iphdr *iph;
-	if (!pskb_may_pull(skb, sizeof(struct ethhdr) + sizeof(struct iphdr))) {
-		PDEBUG("vnic_tx_flip_addr: pskb_may_pull failed, skb->len=%u\n", skb->len);
-		goto drop;
-	}
 
-	eth = (struct ethhdr *)skb->data;
 	// swap h_source, h_dest
 	memcpy(eth_tmp, eth->h_source, ETH_ALEN);
 	memcpy(eth->h_source, eth->h_dest , ETH_ALEN);
 	memcpy(eth->h_dest, eth_tmp , ETH_ALEN);
 
-	if(eth->h_proto != htons(ETH_P_IP)){
-		PDEBUG("vnic_tx_flip_addr: non-IP ethertype=0x%04x, dropping\n", ntohs(eth->h_proto));
-		goto drop;
+	if (eth->h_proto == htons(ETH_P_IP) && skb->len >= sizeof(struct ethhdr) + sizeof(struct iphdr)) {
+		struct iphdr *iph = (struct iphdr *)(skb->data + sizeof(struct ethhdr));
+		u32 ip_tmp = iph->saddr;
+		iph->saddr = iph->daddr;
+		iph->daddr = ip_tmp;
+		iph->check = 0;         /* and rebuild the checksum (ip needs it) */
+		iph->check = ip_fast_csum((unsigned char *)iph,iph->ihl);
 	}
-	
-	iph = (struct iphdr *)(skb->data + sizeof(struct ethhdr));
-	ip_tmp = iph->saddr;
-	iph->saddr = iph->daddr;
-	iph->daddr = ip_tmp;
-	iph->check = 0;         /* and rebuild the checksum (ip needs it) */
-	iph->check = ip_fast_csum((unsigned char *)iph,iph->ihl);
-
-	return 0;
-drop:
-    return NET_RX_DROP;
 }
 
 

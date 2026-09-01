@@ -28,11 +28,13 @@ completion-signalling working flow correctly before ever touching real hardware 
   `struct sk_buff *` for driver-side bookkeeping.
 - **Engine kthread** — sleeps on a wait queue until the doorbell (a write to `TDT` or `RDT`) wakes
   it, then walks the `[TDH, TDT)` half-open range of pending TX descriptors. For each one it copies
-  the frame into the next free RX slot, swaps the Ethernet/IPv4 src+dst addresses (an internal
-  loopback, no real wire), marks both descriptors done (the `DD` ownership bit), updates the
-  packet/byte counters, and raises `VN_INT_TXDONE`/`VN_INT_RXAVAIL`/`VN_INT_RXEMPTY` via `ICS`. If
-  the RX ring is full it stops and leaves the TX descriptor unfinished - backpressure that stalls
-  the queue instead of dropping frames.
+  the frame into the next free RX slot (an internal loopback, no real wire), always swaps the
+  Ethernet src+dst MAC and additionally swaps the IPv4 src+dst addresses when the frame is IPv4 -
+  non-IPv4 frames (ARP, IPv6 ND, ...) still loop back, they just skip the IP-specific step - marks
+  both descriptors done (the `DD` ownership bit), updates the packet/byte counters, and raises
+  `VN_INT_TXDONE`/`VN_INT_RXAVAIL`/`VN_INT_RXEMPTY` via `ICS`. If the RX ring is full it stops and
+  leaves the TX descriptor unfinished - backpressure that stalls the queue instead of dropping
+  frames.
 - **`vnic_intr_tasklet`** — the simulated MSI bottom half: reads+clears `ICR`, ANDs against the
   current `IMS` mask, and calls `napi_schedule()` only if a TX/RX-relevant cause is both set and
   unmasked. Closes `IMS` (via `IMC`) the moment NAPI is scheduled so a poll already in flight isn't
@@ -63,7 +65,7 @@ scope here for now).
 | 3 | RX ring (pre-posted skbs), engine loopback (MAC/IP swap), NAPI-driven RX delivery | Done |
 | 4 | Simulated MSI via `ICR`/`ICS`/`IMS`/`IMC` + tasklet, replacing the direct `napi_schedule()` shortcut | Done |
 | 5 | Concurrency/edge/lifecycle hardening - register-file locking, error-path cause reporting, MTU edge cases; KASAN-adjacent acceptance pass | Done* |
-| 6 | TCP/UDP functional verification (e.g. `iperf`) over the loopback path | Planned |
+| 6 | TCP/UDP functional verification (e.g. `iperf`) over the loopback path | Done |
 | 7 | Stress + profiling across packet sizes, throughput/latency characterization | Planned |
 
 \* Phase 5's acceptance pass is Stage 0 only (`slub_debug`/`page_poison` boot params - see
@@ -72,13 +74,16 @@ kmemleak) is deliberately deferred, not forgotten - revisit if a future session 
 evidence than Stage 0 plus manual code-trace can provide.
 
 See [`Phase1_test.md`](Phase1_test.md), [`Phase2_test.md`](Phase2_test.md),
-[`Phase3_test.md`](Phase3_test.md), [`Phase4_test.md`](Phase4_test.md) and
-[`Phase5_test.md`](Phase5_test.md) for the test logs and bugs caught at each phase: a heap buffer
-overflow and a soft-lockup infinite loop in Phase 2; an RX skb-length bug and an RX-ring off-by-one
-NULL deref in Phase 3 (both found by flood-testing past ring capacity); an uninitialized-variable bug
-caught at compile time in Phase 4; a TX skb leak on close, a missing `tx_ring` lock in the engine
-kthread, and a `netif_stop_queue()` vs `netif_tx_disable()` gap that could let a close race an
-in-flight transmit, all found via code audit in Phase 5.
+[`Phase3_test.md`](Phase3_test.md), [`Phase4_test.md`](Phase4_test.md),
+[`Phase5_test.md`](Phase5_test.md) and [`Phase6_test.md`](Phase6_test.md) for the test logs and bugs
+caught at each phase: a heap buffer overflow and a soft-lockup infinite loop in Phase 2; an RX
+skb-length bug and an RX-ring off-by-one NULL deref in Phase 3 (both found by flood-testing past ring
+capacity); an uninitialized-variable bug caught at compile time in Phase 4; a TX skb leak on close, a
+missing `tx_ring` lock in the engine kthread, and a `netif_stop_queue()` vs `netif_tx_disable()` gap
+that could let a close race an in-flight transmit, all found via code audit in Phase 5; a soft lockup
+from a spinlock held across the engine's whole batch and a `skb_over_panic` from `skb_put()` residue
+on a dropped-then-reused RX slot, both only surfaced under Phase 6's real sustained `iperf3` traffic
+despite the second bug dating back to Phase 3.
 
 ## Building and loading
 
@@ -117,6 +122,7 @@ Phase2_test.md           Phase 2 test log
 Phase3_test.md           Phase 3 test log
 Phase4_test.md           Phase 4 test log
 Phase5_test.md           Phase 5 test log
+Phase6_test.md           Phase 6 test log
 ```
 
 ## License
